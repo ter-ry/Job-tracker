@@ -167,7 +167,10 @@ def fetch_jobspy_jobs(
             if diagnostic:
                 combined["source_diagnostics"][source] = diagnostic
             if on_provider_update is not None:
-                on_provider_update(source, result)
+                on_provider_update(source, {
+                    **result,
+                    "source_diagnostics": {source: diagnostic} if diagnostic else {},
+                })
     return combined
 
 
@@ -491,11 +494,12 @@ def _fetch_jobspy_jobs_serial(
                 }
             )
         if on_provider_update is not None:
+            provider_diagnostic = source_diagnostics.get(source)
             on_provider_update(source, {
                 "jobs": [job for job in results if clean(job.get("source")).lower() == source],
                 "errors": {source: errors[source]} if source in errors else {},
                 "source_counts": {source: source_counts.get(source, 0)},
-                "source_diagnostics": {source: source_diagnostics[source]},
+                "source_diagnostics": {source: provider_diagnostic} if provider_diagnostic else {},
             })
         if circuit_breaker is not None:
             circuit_breaker.record(source, source_diagnostics[source]["state"])

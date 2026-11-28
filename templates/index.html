@@ -546,7 +546,7 @@
       <section id="profile" class="tab-panel">
         <section class="panel candidate-profile-manager">
           <div class="panel-header">
-            <div><h2>Applicants and documents</h2><p class="muted helper">Each applicant keeps a separate identity, résumé, and cover-letter template. ECE matching does not require a résumé.</p></div>
+            <div><h2>Applicants and documents</h2><p class="muted helper">Each applicant keeps a separate identity, résumé, and cover-letter template.{% if ece_enabled %} ECE matching does not require a résumé.{% endif %}</p></div>
             <button class="button" type="button" id="new-candidate-profile">New candidate profile</button>
           </div>
           <div id="candidate-profile-list" class="candidate-profile-list" aria-live="polite"><p class="muted">Loading candidate profiles…</p></div>
