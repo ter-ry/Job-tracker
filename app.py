@@ -9486,17 +9486,26 @@ def dedupe_match(first: dict[str, Any], second: dict[str, Any]) -> bool:
     second_profile = clamp_int(second.get("candidate_profile_id"), 0, 10**9)
     if first_profile and second_profile and first_profile != second_profile:
         return False
-    first_urls = source_link_values(first)
-    second_urls = source_link_values(second)
     first_req, second_req = vacancy_requisition_token(first), vacancy_requisition_token(second)
+    # A provider-specific application URL is the strongest cross-source
+    # identity available. It remains authoritative when providers expose
+    # different opaque IDs for the same application target.
+    if (source_link_values(first) - {""}) & (source_link_values(second) - {""}):
+        return True
     if first_req and second_req and first_req != second_req:
         return False
     first_workplace = normalize_dedupe_location(first.get("workplace_address") or first.get("workplace_postal_code"))
     second_workplace = normalize_dedupe_location(second.get("workplace_address") or second.get("workplace_postal_code"))
     if first_workplace and second_workplace and not geographic_location_compatible(first_workplace, second_workplace):
         return False
-    if (first_urls - {""}) & (second_urls - {""}):
-        return True
+    if first_req and second_req and first_req == second_req:
+        same_context = (
+            employer_identity_compatible(first.get("company"), second.get("company"))
+            and normalize_dedupe_text(first.get("title")) == normalize_dedupe_text(second.get("title"))
+            and geographic_location_compatible(first.get("location"), second.get("location"))
+        )
+        if same_context:
+            return True
     # ATS requisition identifiers are opaque and case-sensitive. Normalize
     # surrounding whitespace only; lowercasing can merge distinct IDs.
     first_id = normalize_space(text(first.get("source_job_id")))
@@ -9519,8 +9528,12 @@ def dedupe_match(first: dict[str, Any], second: dict[str, Any]) -> bool:
 
 def vacancy_requisition_token(job: dict[str, Any]) -> str:
     """Extract only explicit requisition markers; opaque provider IDs stay distinct."""
-    values = [text(job.get("source_job_id")), text(job.get("url")), text(job.get("application_url"))]
-    pattern = re.compile(r"(?:requisition|req|jobid|job[-_ ]?id)[=: /_-]*([a-z0-9]+(?:[-_][a-z0-9]+)*)", re.I)
+    # URLs frequently contain provider routing slugs that only look like a
+    # requisition number.  Treat only an explicit provider identifier as
+    # requisition evidence; URL identity is handled separately by
+    # ``source_link_values``.
+    values = [text(job.get("requisition_id")), text(job.get("source_job_id"))]
+    pattern = re.compile(r"^(?:requisition|req|jobid|job[-_ ]?id)[=: /_-]+([a-z0-9]+(?:[-_][a-z0-9]+)*)$", re.I)
     for value in values:
         match = pattern.search(value)
         if match:

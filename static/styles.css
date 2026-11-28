@@ -195,6 +195,16 @@ a {
   background: var(--soft);
 }
 
+body:not(.theme-light) .candidate-profile-card.selected {
+  background: #203b46;
+  border-color: #79c7df;
+  color: #f3fbff;
+}
+
+body:not(.theme-light) .candidate-profile-card.selected .muted {
+  color: #c4d9e0;
+}
+
 .profile-manager-form,
 .candidate-profile-documents {
   display: grid;
@@ -719,6 +729,20 @@ dialog {
   padding: 1.25rem;
   color: inherit;
   background: var(--panel, #202020);
+}
+
+body:not(.theme-light) dialog {
+  background: #202a2f;
+  border-color: #6f8993;
+  color: #f3fbff;
+}
+
+body:not(.theme-light) dialog input,
+body:not(.theme-light) dialog select,
+body:not(.theme-light) dialog textarea {
+  background: #11181c;
+  border-color: #6f8993;
+  color: #f3fbff;
 }
 
 dialog::backdrop { background: rgba(0, 0, 0, 0.62); }

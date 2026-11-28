@@ -1612,11 +1612,12 @@ function renderDiscoveryInbox(jobs) {
     const countLabel = (category) => { const scoped = Boolean(state.discoveryInboxSearchId); const countValue = scoped ? (category === state.discoveryInboxCategory ? jobs.length : "—") : (state.discoveryInboxCounts[category] ?? counts[category] ?? 0); const partial = !scoped && state.discoveryInboxHasMore && ["requalified", "presented", "excluded", "all_discovered"].includes(category); return `${countValue}${partial ? "+" : ""}`; };
     filters.innerHTML = `<div class="inbox-primary-views" role="tablist" aria-label="Primary Jobs Inbox views">${Object.entries(primaryViews).map(([category, label]) => `<button class="button ${state.discoveryInboxCategory === category || (category === "all_discovered" && historyViews.includes(state.discoveryInboxCategory)) ? "" : "ghost"} small ${state.discoveryInboxCategory === category || (category === "all_discovered" && historyViews.includes(state.discoveryInboxCategory)) ? "active" : ""}" type="button" role="tab" aria-selected="${state.discoveryInboxCategory === category || (category === "all_discovered" && historyViews.includes(state.discoveryInboxCategory))}" data-inbox-primary="${category}" ${state.discoveryInboxBulkAction ? "disabled" : ""}>${label} <span class="muted">${countLabel(category)}</span></button>`).join("")}</div>`;
     const showHistoryControls = Boolean(state.discoveryInboxSearchId) || historyViews.includes(state.discoveryInboxCategory);
+    const showInboxSearch = showHistoryControls || ["ready_to_apply", "new_actionable", "review_required"].includes(state.discoveryInboxCategory);
     if (showHistoryControls) {
       filters.insertAdjacentHTML("beforeend", `<div class="inbox-history-views" role="tablist" aria-label="History filters">${historyViews.map((category) => `<button class="button ghost small ${state.discoveryInboxCategory === category ? "active" : ""}" type="button" data-inbox-category="${category}" ${state.discoveryInboxBulkAction ? "disabled" : ""}>${labels[category]} <span class="muted">${countLabel(category)}</span></button>`).join("")}</div>`);
     }
     const runOptions = state.discoveryInboxRuns.filter((run) => run && run.search_id).map((run) => `<option value="${escapeAttribute(run.search_id)}" ${state.discoveryInboxSearchId === run.search_id ? "selected" : ""}>${escapeHtml(String(run.search_id).slice(0, 12))} · ${Number(run.review_count || 0)} review · ${Number(run.excluded_count || 0)} excluded</option>`).join("");
-    if (showHistoryControls) filters.insertAdjacentHTML("beforeend", `<div class="inbox-history-search"><label>Search title or company<input type="search" data-inbox-history-search value="${escapeAttribute(state.discoveryInboxQuery)}" placeholder="Search history"></label><label>Reason filter<input type="search" data-inbox-reason-filter value="${escapeAttribute(state.discoveryInboxReason)}" placeholder="Reason"></label><label>Source filter<input type="search" data-inbox-source-filter value="${escapeAttribute(state.discoveryInboxSource)}" placeholder="Provider"></label></div>`);
+    if (showInboxSearch) filters.insertAdjacentHTML("beforeend", `<div class="inbox-history-search"><label>Search title or company<input type="search" data-inbox-history-search value="${escapeAttribute(state.discoveryInboxQuery)}" placeholder="Search title or company"></label>${showHistoryControls ? `<label>Reason filter<input type="search" data-inbox-reason-filter value="${escapeAttribute(state.discoveryInboxReason)}" placeholder="Reason"></label><label>Source filter<input type="search" data-inbox-source-filter value="${escapeAttribute(state.discoveryInboxSource)}" placeholder="Provider"></label>` : ""}</div>`);
     if (runOptions && showHistoryControls) filters.insertAdjacentHTML("beforeend", `<label class="inbox-search-run">Search run <select data-inbox-search-run><option value="">All runs</option>${runOptions}</select></label>`);
     filters.querySelectorAll("[data-inbox-primary]").forEach((button) => button.addEventListener("click", async () => {
       state.discoveryInboxSearchId = "";
@@ -1838,7 +1839,7 @@ async function loadDiscoveryInbox(force = false, append = false) {
       return owner === "" || owner === "0" || owner === selectedProfile;
     });
     state.discoveryInboxPageSize = jobResponse.pageSize || state.discoveryInboxPageSize;
-    state.discoveryInboxTotal = jobResponse.total || (state.discoveryInboxPage * state.discoveryInboxPageSize + incoming.length);
+    state.discoveryInboxTotal = jobResponse.total ?? (state.discoveryInboxPage * state.discoveryInboxPageSize + incoming.length);
     state.discoveryInboxHasMore = pagedCategory && (state.discoveryInboxPage + 1) * state.discoveryInboxPageSize < state.discoveryInboxTotal;
     state.discoveryInboxJobs = incoming;
     renderDiscoveryInbox(state.discoveryInboxJobs);
@@ -1912,11 +1913,11 @@ function discoveryApplicantActionPayload() {
 }
 async function reviewInboxJob(id) { try { await api.send(`/api/discovery/inbox/${id}/review`, "POST", discoveryApplicantActionPayload()); updateInboxLocalJob(id, { discovery_state: "reviewed" }); } catch (error) { toast(error.message); } }
 async function ignoreInboxJob(id) { try { await api.send(`/api/discovery/inbox/${id}/ignore`, "POST", discoveryApplicantActionPayload()); updateInboxLocalJob(id, { discovery_state: "ignored" }); } catch (error) { toast(error.message); } }
-async function restoreInboxJob(id) { try { await api.send(`/api/discovery/inbox/${id}/restore`, "POST", discoveryApplicantActionPayload()); updateInboxLocalJob(id, { discovery_state: "new", status: "Discovered" }); if (document.querySelector('.tab.active')?.dataset.workspace === "applications") await loadApplicationsHistory(); toast("Job restored to new matches"); } catch (error) { toast(error.message); } }
+async function restoreInboxJob(id) { try { await api.send(`/api/discovery/inbox/${id}/restore`, "POST", discoveryApplicantActionPayload()); updateInboxLocalJob(id, { discovery_state: "new", status: "Discovered" }); await Promise.all([loadDiscoveryInbox(true), loadApplicationsHistory({ page: 0 })]); toast("Job restored to new matches"); } catch (error) { toast(error.message); } }
 async function restoreInboxArchive(id) { try { await api.send(`/api/discovery/inbox/${id}/restore-archive`, "POST", discoveryApplicantActionPayload()); await loadDiscoveryInbox(true); toast("Archived vacancy restored to the Inbox."); } catch (error) { toast(error.message); } }
-async function applyInboxJob(id) { try { await api.send(`/api/discovery/inbox/${id}/applied`, "POST", discoveryApplicantActionPayload()); toast("Marked applied for the selected applicant."); updateInboxLocalJob(id, { discovery_state: "applied" }); } catch (error) { toast(error.message); } }
+async function applyInboxJob(id) { try { await api.send(`/api/discovery/inbox/${id}/applied`, "POST", discoveryApplicantActionPayload()); toast("Marked applied for the selected applicant."); updateInboxLocalJob(id, { discovery_state: "applied" }); await Promise.all([loadDiscoveryInbox(true), loadApplicationsHistory({ page: 0 })]); } catch (error) { toast(error.message); } }
 async function saveInboxJob(id) {
-  try { await api.send(`/api/discovery/inbox/${id}/save`, "POST", discoveryApplicantActionPayload()); toast("Saved for the selected applicant"); updateInboxLocalJob(id, { discovery_state: "saved" }); }
+  try { await api.send(`/api/discovery/inbox/${id}/save`, "POST", discoveryApplicantActionPayload()); toast("Saved for the selected applicant"); updateInboxLocalJob(id, { discovery_state: "saved" }); await Promise.all([loadDiscoveryInbox(true), loadApplicationsHistory({ page: 0 })]); }
   catch (error) { toast(error.message); }
 }
 
@@ -2194,7 +2195,10 @@ function switchTab(event) {
     setValue("status-filter", "");
     void loadApplicationsHistory({ page: 0 });
   } else if (workspace === "settings") {
-    void renderCandidateProfileDocuments();
+    void Promise.all([
+      api.get("/api/profile").then((profile) => { state.profile = profile; renderProfile(profile); }).catch(() => {}),
+      renderCandidateProfileDocuments(),
+    ]);
   }
 }
 
@@ -2757,7 +2761,7 @@ function renderJobs() {
     const salaryFilter = true;
     return (
       (!search || content.includes(search)) &&
-      (!status || (job.applicant_status || job.status) === status) &&
+      (applicationsWorkspaceActive() || !status || (job.applicant_status || job.status) === status) &&
       salaryFilter
     );
   });
