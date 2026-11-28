@@ -119,6 +119,9 @@ MAX_AUTOMATIC_INDEED_WORKPLACE_FETCHES = 5
 # Google remains a backend compatibility key for historical diagnostics, but
 # is intentionally not exposed as a selectable source in the UI.
 DISCOVERY_SOURCES = ["linkedin", "indeed", "zip_recruiter", "glassdoor", "employer_direct"]
+# These are the provider controls exposed by the current Discover workflow.
+# Keep progress state explicit for selected and unselected providers alike.
+DISCOVERY_PROGRESS_SOURCES = ["indeed", "glassdoor", "employer_direct"]
 GENERATED_APPLICATIONS_DIRNAME = "generated_applications"
 SEMANTIC_CACHE_DIRNAME = "semantic_cache"
 RESTORABLE_SHORTLIST_STATUSES = {"Archived", "Rejected", "Saved", "Drafting"}
@@ -5087,6 +5090,19 @@ def _run_async_discovery_search(search_id: str, payload: dict[str, Any]) -> None
                 return
             _update_async_discovery(search_id, status="running", started_at=datetime.now().isoformat(timespec="seconds"), progress_json={"requested_target": int(row.get("requested_target") or 50), "qualifying_matches": 0, "verified_matches": 0, "provisional_matches": 0, "review_required": 0, "raw_inspected": 0, "deduplicated": 0, "skipped": 0, "provider_states": {}})
 
+            enabled_sources = normalize_discovery_sources(payload.get("enabled_sources"))
+            initial_provider_states = {
+                source: {
+                    "source": source,
+                    "enabled": source in enabled_sources,
+                    "state": "pending" if source in enabled_sources else "disabled",
+                    "provider_status": "pending" if source in enabled_sources else "disabled",
+                    "skipped_reason": "not selected in search configuration" if source not in enabled_sources else "",
+                }
+                for source in DISCOVERY_PROGRESS_SOURCES
+            }
+            _update_async_discovery(search_id, progress_json={"requested_target": int(row.get("requested_target") or 50), "qualifying_matches": 0, "verified_matches": 0, "provisional_matches": 0, "review_required": 0, "raw_inspected": 0, "deduplicated": 0, "skipped": 0, "provider_states": initial_provider_states})
+
             def publish_provider_update(event: dict[str, Any]) -> None:
                 """Persist real provider progress without exposing unqualified rows."""
                 current = _async_discovery_row(search_id)
@@ -5094,7 +5110,16 @@ def _run_async_discovery_search(search_id: str, payload: dict[str, Any]) -> None
                     return
                 progress = parse_json_object(current.get("progress_json"))
                 states = progress.get("provider_states") if isinstance(progress.get("provider_states"), dict) else {}
-                states.update(event.get("source_diagnostics") if isinstance(event.get("source_diagnostics"), dict) else {})
+                event_source = normalize_space(text(event.get("source"))).lower()
+                event_diagnostics = event.get("source_diagnostics") if isinstance(event.get("source_diagnostics"), dict) else {}
+                # JobSpy serial mode returns a diagnostic entry for every known
+                # provider. Merge only the provider that emitted this event so
+                # a disabled placeholder cannot overwrite a selected provider's
+                # running or completed state.
+                if event_source and isinstance(event_diagnostics.get(event_source), dict):
+                    states[event_source] = event_diagnostics[event_source]
+                elif event_source:
+                    states[event_source] = {"source": event_source, "state": "running", "provider_status": "running", "enabled": True}
                 raw_count = len(event.get("jobs")) if isinstance(event.get("jobs"), list) else 0
                 prior_errors = parse_json_object(current.get("error_json"))
                 event_errors = event.get("errors") if isinstance(event.get("errors"), dict) else {}
@@ -12426,6 +12451,8 @@ def fetch_discovery_jobs_for_search(
         combined["errors"].update(result.get("errors", {}))
         combined["source_snapshots"].update(result.get("source_snapshots", {}))
         for source, diagnostic in result.get("source_diagnostics", {}).items():
+            if source not in batch_sources:
+                continue
             if source not in combined["source_diagnostics"]:
                 combined["source_diagnostics"][source] = dict(diagnostic)
                 combined["source_diagnostics"][source]["region_queries"] = locations
@@ -13620,7 +13647,17 @@ def application_priority_sort_key(job: dict[str, Any]) -> tuple[Any, ...]:
             "supply_or_casual": 4,
         }.get(text(job.get("discovery_employment_status")).lower(), 3)
         return (employment_rank, -score, clamp_int(job.get("id"), 0, 10**12))
+    required_experience = analysis.get("required_experience") or {}
+    try:
+        required_minimum = float(required_experience.get("minimum")) if required_experience.get("minimum") is not None else 0
+    except (TypeError, ValueError):
+        required_minimum = 0
+    # Apply Broadly keeps stretch roles in recall, but clearly senior titles or
+    # substantial experience requirements must not outrank reasonable early-
+    # career opportunities merely because their skills score is high.
     tier = 0 if level in {"entry_level", "junior", "internship"} else 1 if level in {"intermediate", "unknown", ""} else 2
+    if required_minimum >= 5:
+        tier = max(tier, 2)
     return (
         tier,
         -score,
@@ -15757,7 +15794,7 @@ def guess_role_type(content: str) -> str:
 def guess_role_type_for_job(title: str, description: str) -> str:
     """Prefer the advertised title and avoid body-only role-family leakage."""
     lowered_title = normalize_space(title).lower()
-    if re.search(r"\b(?:software|full[- ]?stack|fullstack|backend|front[- ]?end)\s+(?:engineer|developer)\b", lowered_title) or re.search(r"\bfull[- ]?stack\b", lowered_title):
+    if re.search(r"\b(?:software|full[- ]?stack|fullstack|backend|front[- ]?end|application|web|java|python|mobile)\s+(?:engineer|developer)\b", lowered_title) or re.search(r"\bfull[- ]?stack\b|\bdeveloper\b", lowered_title):
         return "software developer"
     title_role = guess_role_type(title)
     if title_role != "other":

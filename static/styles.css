@@ -336,6 +336,54 @@ legend {
   width: auto;
 }
 
+/* Discover controls use one compact rhythm in both themes. Keep checkbox
+   inputs at native control size instead of inheriting text-field dimensions. */
+#discovery-form > .grid,
+#discovery-form details.settings-block > .grid {
+  align-items: start;
+  gap: 14px 16px;
+}
+
+#discovery-form > .grid > label,
+#discovery-form details.settings-block > .grid > label {
+  min-height: 72px;
+}
+
+#discovery-form > .grid > .checkline,
+#discovery-form details.settings-block > .grid > .checkline {
+  display: flex;
+  align-items: center;
+  align-self: center;
+  min-height: 40px;
+  gap: 8px;
+  padding-top: 18px;
+}
+
+#discovery-form .checkline input[type="checkbox"],
+#discovery-form .source-picker input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+#discovery-form .source-picker {
+  align-items: center;
+  min-height: 48px;
+  margin-top: 14px;
+}
+
+#discovery-form > .actions {
+  align-items: center;
+  min-height: 40px;
+  margin-top: 14px;
+}
+
+#discovery-form > .actions .button {
+  min-height: 36px;
+}
+
 .discovery-search-panel,
 .discovery-results-panel,
 .discovery-secondary-panel {
@@ -1074,6 +1122,46 @@ th {
 }
 
 #discovery .task-installed { color: #9ed6a7; }
+
+body.theme-light #discovery,
+body.theme-light #discovery .panel,
+body.theme-light #discovery .nested-panel,
+body.theme-light #discovery .generated-output {
+  --discovery-ink: #17202a;
+  --discovery-muted: #607080;
+  --discovery-line: #dce3ea;
+  background: #fff;
+  color: var(--discovery-ink);
+}
+
+body.theme-light #discovery input,
+body.theme-light #discovery select,
+body.theme-light #discovery textarea,
+body.theme-light #discovery .source-picker,
+body.theme-light #discovery .settings-block {
+  background: #fff;
+  border-color: #cbd7df;
+  color: var(--discovery-ink);
+}
+
+body.theme-light #discovery .discovery-counts div,
+body.theme-light #discovery .score,
+body.theme-light #discovery .badge,
+body.theme-light #discovery .score-grid div,
+body.theme-light #discovery .discovery-task-setup {
+  background: #f7fafb;
+  border-color: #dce3ea;
+  color: var(--discovery-ink);
+}
+
+body.theme-light #discovery .discovery-counts strong,
+body.theme-light #discovery .discovery-counts span {
+  color: var(--discovery-ink);
+}
+
+body.theme-light #discovery .discovery-counts span {
+  color: var(--discovery-muted);
+}
 
 .discovery-summary:first-child {
   border-top: 0;
