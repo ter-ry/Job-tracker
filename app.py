@@ -3463,6 +3463,7 @@ def create_app() -> Flask:
             )
             SELECT COUNT(*) AS all_discovered,
                    COALESCE(SUM(presented), 0) AS presented,
+                   COALESCE(SUM(discovery_result_category = 'actionable' AND presented AND applicant_state = '' AND status NOT IN ('Applied', 'shortlisted') AND NOT pending_duplicate), 0) AS presented_actionable,
                    COALESCE(SUM(applicant_state = 'saved'), 0) AS saved,
                    COALESCE(SUM(applicant_state = 'applied'), 0) AS applied,
                    COALESCE(SUM(applicant_state IN ('skipped', 'ignored')), 0) AS skipped,
@@ -3476,10 +3477,20 @@ def create_app() -> Flask:
             [applicant_id, applicant_id, applicant_id, applicant_id, applicant_id, applicant_id, applicant_id, *lifecycle_args],
             one=True,
         )
-        counts = {"all_discovered": 0, "all_relevant": 0, "new_actionable": 0, "ready_to_apply": 0, "review_required": 0, "excluded": 0, "presented": 0, "saved": 0, "applied": 0, "skipped": 0, "pending_duplicate": 0}
+        counts = {"all_discovered": 0, "all_relevant": 0, "new_actionable": 0, "ready_to_apply": 0, "review_required": 0, "excluded": 0, "presented": 0, "presented_actionable": 0, "saved": 0, "applied": 0, "skipped": 0, "pending_duplicate": 0}
         if rows:
             for key in counts:
                 counts[key] = int(rows[key] or 0)
+        # These derived values make the two intentionally different queues
+        # auditable: New is unpresented, while Ready also includes eligible
+        # vacancies that were already shown in a prior discovery response.
+        counts["unique_actionable"] = int(query_db(
+            f"SELECT COUNT(*) AS total FROM jobs j WHERE {base} AND ({lifecycle_sql} OR EXISTS (SELECT 1 FROM discovery_applicant_states hs WHERE hs.job_id = j.id AND hs.applicant_profile_id = ? AND hs.state IN ('saved', 'applied', 'skipped', 'ignored'))) AND j.discovery_result_category = 'actionable'",
+            [applicant_id, applicant_id, applicant_id, applicant_id, *lifecycle_args],
+            one=True,
+        )["total"] or 0)
+        counts["ready_not_new"] = max(0, counts["ready_to_apply"] - counts["new_actionable"])
+        counts["fast_apply_eligible"] = counts["ready_to_apply"]
         return jsonify(counts)
 
     @app.get("/api/discovery/inbox/search-runs")

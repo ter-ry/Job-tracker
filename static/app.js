@@ -1613,6 +1613,13 @@ function renderDiscoveryInbox(jobs) {
     filters.innerHTML = `<div class="inbox-primary-views" role="tablist" aria-label="Primary Jobs Inbox views">${Object.entries(primaryViews).map(([category, label]) => `<button class="button ${state.discoveryInboxCategory === category || (category === "all_discovered" && historyViews.includes(state.discoveryInboxCategory)) ? "" : "ghost"} small ${state.discoveryInboxCategory === category || (category === "all_discovered" && historyViews.includes(state.discoveryInboxCategory)) ? "active" : ""}" type="button" role="tab" aria-selected="${state.discoveryInboxCategory === category || (category === "all_discovered" && historyViews.includes(state.discoveryInboxCategory))}" data-inbox-primary="${category}" ${state.discoveryInboxBulkAction ? "disabled" : ""}>${label} <span class="muted">${countLabel(category)}</span></button>`).join("")}</div>`;
     const showHistoryControls = Boolean(state.discoveryInboxSearchId) || historyViews.includes(state.discoveryInboxCategory);
     const showInboxSearch = showHistoryControls || ["ready_to_apply", "new_actionable", "review_required"].includes(state.discoveryInboxCategory);
+    const readyCount = Number(state.discoveryInboxCounts.ready_to_apply ?? 0);
+    const newCount = Number(state.discoveryInboxCounts.new_actionable ?? 0);
+    const readyNotNew = Number.isFinite(readyCount) && Number.isFinite(newCount) ? Math.max(0, readyCount - newCount) : 0;
+    const countExplanation = !state.discoveryInboxSearchId && (state.discoveryInboxCounts.ready_to_apply != null || state.discoveryInboxCounts.new_actionable != null)
+      ? `<p class="muted inbox-count-explanation" role="note">Ready to Apply includes ${readyNotNew} eligible ${readyNotNew === 1 ? "vacancy" : "vacancies"} already presented in an earlier search; New counts only unpresented opportunities. All Discovered includes the complete canonical history.</p>`
+      : "";
+    if (countExplanation) filters.insertAdjacentHTML("beforeend", countExplanation);
     if (showHistoryControls) {
       filters.insertAdjacentHTML("beforeend", `<div class="inbox-history-views" role="tablist" aria-label="History filters">${historyViews.map((category) => `<button class="button ghost small ${state.discoveryInboxCategory === category ? "active" : ""}" type="button" data-inbox-category="${category}" ${state.discoveryInboxBulkAction ? "disabled" : ""}>${labels[category]} <span class="muted">${countLabel(category)}</span></button>`).join("")}</div>`);
     }
