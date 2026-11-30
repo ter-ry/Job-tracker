@@ -3489,8 +3489,22 @@ def create_app() -> Flask:
             [applicant_id, applicant_id, applicant_id, applicant_id, *lifecycle_args],
             one=True,
         )["total"] or 0)
+        fast_apply_row = query_db(
+            f"""SELECT COUNT(*) AS total FROM jobs j
+                WHERE {base} AND ({lifecycle_sql} OR EXISTS (
+                    SELECT 1 FROM discovery_applicant_states hs
+                    WHERE hs.job_id = j.id AND hs.applicant_profile_id = ?
+                      AND hs.state IN ('saved', 'applied', 'skipped', 'ignored')
+                ))
+                AND j.discovery_result_category = 'actionable'
+                AND j.status NOT IN ('Applied', 'shortlisted')
+                AND NOT EXISTS (SELECT 1 FROM discovery_applicant_states s WHERE s.job_id = j.id AND s.applicant_profile_id = ? AND s.state IN ('saved', 'applied', 'skipped', 'ignored'))
+                AND NOT EXISTS (SELECT 1 FROM discovery_applicant_duplicate_matches d WHERE d.existing_job_id = j.id AND d.applicant_profile_id = ? AND d.status = 'pending')""",
+            [applicant_id, applicant_id, applicant_id, applicant_id, applicant_id, applicant_id, *lifecycle_args],
+            one=True,
+        )
         counts["ready_not_new"] = max(0, counts["ready_to_apply"] - counts["new_actionable"])
-        counts["fast_apply_eligible"] = counts["ready_to_apply"]
+        counts["fast_apply_eligible"] = int(fast_apply_row["total"] or 0)
         return jsonify(counts)
 
     @app.get("/api/discovery/inbox/search-runs")
@@ -9537,7 +9551,7 @@ def dedupe_match(first: dict[str, Any], second: dict[str, Any]) -> bool:
     if first_req and second_req and first_req == second_req:
         same_context = (
             employer_identity_compatible(first.get("company"), second.get("company"))
-            and normalize_dedupe_text(first.get("title")) == normalize_dedupe_text(second.get("title"))
+            and normalize_dedupe_title(first.get("title")) == normalize_dedupe_title(second.get("title"))
             and geographic_location_compatible(first.get("location"), second.get("location"))
         )
         if same_context:
@@ -9593,7 +9607,7 @@ def vacancy_identity_pair(first: dict[str, Any], second: dict[str, Any]) -> dict
         return {"identity": "strong", "confidence": 1.0, "evidence": ["shared_canonical_url"]}
     same_context = (
         employer_identity_compatible(first.get("company"), second.get("company"))
-        and normalize_dedupe_text(first.get("title")) == normalize_dedupe_text(second.get("title"))
+        and normalize_dedupe_title(first.get("title")) == normalize_dedupe_title(second.get("title"))
         and geographic_location_compatible(first.get("location"), second.get("location"))
     )
     if not same_context:
@@ -9601,6 +9615,12 @@ def vacancy_identity_pair(first: dict[str, Any], second: dict[str, Any]) -> dict
     left = normalize_dedupe_text(first.get("job_description"))
     right = normalize_dedupe_text(second.get("job_description"))
     score = difflib.SequenceMatcher(None, left, right).ratio() if left and right else 0
+    first_salary = determine_salary(first)
+    second_salary = determine_salary(second)
+    first_min = float(first_salary.get("salary_min") or 0)
+    second_min = float(second_salary.get("salary_min") or 0)
+    if first_min and second_min and abs(first_min - second_min) > max(first_min, second_min) * 0.35:
+        return {"identity": "separate", "confidence": round(score, 3), "evidence": ["conflicting_salary"]}
     if len(left) >= 120 and len(right) >= 120 and score >= 0.90:
         return {"identity": "strong", "confidence": round(score, 3), "evidence": ["same_employer_title_location", "description_similarity"]}
     if score >= 0.65 or (same_context and (left or right)):
@@ -9797,9 +9817,14 @@ def normalize_dedupe_text(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", " ", text(value).lower()).strip()
 
 
+def normalize_dedupe_title(value: Any) -> str:
+    """Normalize provider title punctuation and harmless token ordering."""
+    return " ".join(sorted(normalize_dedupe_text(value).split()))
+
+
 def normalize_dedupe_company(value: Any) -> str:
     normalized = normalize_dedupe_text(value)
-    normalized = re.sub(r"\b(?:incorporated|inc|corporation|corp|limited|ltd|llc|co|company)\b", " ", normalized)
+    normalized = re.sub(r"\b(?:incorporated|inc|corporation|corp|limited|ltd|llc|co|company|plc)\b", " ", normalized)
     normalized = re.sub(r"\s+", " ", normalized).strip()
     # Common employer trading-name variants are identity aliases, not a new
     # requisition signal.  The vacancy evidence rules still require title,
@@ -9818,6 +9843,13 @@ def normalize_dedupe_company(value: Any) -> str:
         "priceline com": "priceline",
         "pricelinecom": "priceline",
         "yuja inc": "yuja",
+        "prolucid technologies": "prolucid",
+        "microart systems": "microart",
+        "citibank": "citi",
+        "citi bank": "citi",
+        "scotiabank canada": "scotiabank",
+        "aon canada": "aon",
+        "symcor services": "symcor",
     }
     return aliases.get(normalized, normalized)
 
@@ -11152,8 +11184,9 @@ def geocode_location_value(
                 failure_reasons.append(text(cached_result.get("status")) or "provider_error")
             if cached_result.get("status") == "rate_limited":
                 break
-            if not cached.get("success"):
-                continue
+            # A previous rejected_result/no_match is not authoritative. Retry
+            # the provider so a transient response or corrected resolver can
+            # recover without waiting for the negative-cache TTL.
         try:
             lookup = provider.geocode(candidate["query"], country="Canada")
             latitude = lookup.get("latitude")

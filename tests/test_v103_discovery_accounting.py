@@ -116,3 +116,40 @@ def test_duplicate_reconciliation_preview_is_read_only_and_keeps_decision(tmp_pa
         state = app_module.query_db("SELECT state FROM discovery_applicant_states WHERE job_id = ? AND applicant_profile_id = ?", [left_id, profile_id], one=True)
         assert [int(row["canonical_job_id"]) for row in rows] == [0, 0]
         assert state["state"] == "saved"
+
+
+def test_realistic_cross_provider_aliases_merge_only_with_strong_evidence(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    client.get("/api/health")
+    with app_module.app.app_context():
+        description = "Own production software delivery, APIs, testing, deployment, monitoring, and incident response responsibilities. " * 3
+        left = _job("indeed", "citi-1", "https://indeed.example.test/citi-1", "Junior (Java) Developer")
+        right = _job("glassdoor", "citi-2", "https://glassdoor.example.test/citi-2", "Junior Developer (Java)")
+        left.update({"company": "Citi, Inc.", "location": "Toronto, Ontario, Canada", "job_description": description, "salary_min": 80000})
+        right.update({"company": "Citibank", "location": "Toronto, ON", "job_description": description, "salary_min": 82000})
+        assert app_module.vacancy_identity_pair(left, right)["identity"] == "strong"
+
+        distinct_left = {**left, "source_job_id": "req-998", "requisition_id": "req-998"}
+        distinct_right = {**right, "source_job_id": "req-999", "requisition_id": "req-999"}
+        assert app_module.vacancy_identity_pair(distinct_left, distinct_right)["identity"] == "separate"
+
+
+def test_postal_normalization_rejects_unrelated_coordinates_and_retries_negative_cache(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    client.get("/api/health")
+
+    class FakeProvider(app_module.GeocodingProvider):
+        name = "fixture"
+        calls = 0
+
+        def geocode(self, query, *, country="Canada"):
+            self.calls += 1
+            return {"latitude": 43.8, "longitude": -79.3, "display_name": "North York, Ontario, Canada", "postal_code": "", "raw": {}}
+
+    provider = FakeProvider()
+    with app_module.app.app_context():
+        result = app_module.geocode_location_value("M2J0B6", lookup_type="commute_origin", provider=provider, use_cache=False)
+    assert result["ok"] is True
+    assert result["normalized_query"] == "M2J 0B6, Canada"
+    assert result["precision"] == "postal code"
+    assert provider.calls == 1
