@@ -30,7 +30,7 @@ const state = {
   candidateProfilesError: "",
   loadToken: 0,
   discoveryInboxJobs: [],
-  discoveryInboxCategory: "ready_to_apply",
+  discoveryInboxCategory: "all_discovered",
   discoveryInboxSearchId: "",
   discoveryInboxPage: 0,
   discoveryInboxQuery: "",
@@ -1613,6 +1613,13 @@ function renderDiscoveryInbox(jobs) {
     filters.innerHTML = `<div class="inbox-primary-views" role="tablist" aria-label="Primary Jobs Inbox views">${Object.entries(primaryViews).map(([category, label]) => `<button class="button ${state.discoveryInboxCategory === category || (category === "all_discovered" && historyViews.includes(state.discoveryInboxCategory)) ? "" : "ghost"} small ${state.discoveryInboxCategory === category || (category === "all_discovered" && historyViews.includes(state.discoveryInboxCategory)) ? "active" : ""}" type="button" role="tab" aria-selected="${state.discoveryInboxCategory === category || (category === "all_discovered" && historyViews.includes(state.discoveryInboxCategory))}" data-inbox-primary="${category}" ${state.discoveryInboxBulkAction ? "disabled" : ""}>${label} <span class="muted">${countLabel(category)}</span></button>`).join("")}</div>`;
     const showHistoryControls = Boolean(state.discoveryInboxSearchId) || historyViews.includes(state.discoveryInboxCategory);
     const showInboxSearch = showHistoryControls || ["ready_to_apply", "new_actionable", "review_required"].includes(state.discoveryInboxCategory);
+    const readyCount = Number(state.discoveryInboxCounts.ready_to_apply ?? 0);
+    const newCount = Number(state.discoveryInboxCounts.new_actionable ?? 0);
+    const readyNotNew = Number.isFinite(readyCount) && Number.isFinite(newCount) ? Math.max(0, readyCount - newCount) : 0;
+    const countExplanation = !state.discoveryInboxSearchId && (state.discoveryInboxCounts.ready_to_apply != null || state.discoveryInboxCounts.new_actionable != null)
+      ? `<p class="muted inbox-count-explanation" role="note">Ready to Apply includes ${readyNotNew} eligible ${readyNotNew === 1 ? "vacancy" : "vacancies"} already presented in an earlier search; New counts only unpresented opportunities. All Discovered includes the complete canonical history.</p>`
+      : "";
+    if (countExplanation) filters.insertAdjacentHTML("beforeend", countExplanation);
     if (showHistoryControls) {
       filters.insertAdjacentHTML("beforeend", `<div class="inbox-history-views" role="tablist" aria-label="History filters">${historyViews.map((category) => `<button class="button ghost small ${state.discoveryInboxCategory === category ? "active" : ""}" type="button" data-inbox-category="${category}" ${state.discoveryInboxBulkAction ? "disabled" : ""}>${labels[category]} <span class="muted">${countLabel(category)}</span></button>`).join("")}</div>`);
     }
@@ -1799,6 +1806,11 @@ function discoveryInboxRequestUrl({ profileId = "", category = "all_relevant", s
 async function loadDiscoveryInbox(force = false, append = false) {
   const target = document.getElementById("discovery-inbox");
   if (!target) return;
+  if (!state.selectedCandidateProfileId) {
+    target.innerHTML = `<div class="empty-state" role="status"><strong>Set up an applicant profile to use Job Inbox.</strong><p class="muted">Create or select a profile in Settings / Profiles, then return here to view discovered vacancies.</p><button class="button small" type="button" data-open-profile-setup>Open Settings / Profiles</button></div>`;
+    target.querySelector("[data-open-profile-setup]")?.addEventListener("click", () => document.querySelector('.tab[data-workspace="settings"]')?.click());
+    return;
+  }
   const loadToken = ++state.discoveryInboxLoadToken;
   if (!force && state.discoveryInboxJobs.length) {
     renderDiscoveryInbox(state.discoveryInboxJobs);

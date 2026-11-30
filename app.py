@@ -3463,6 +3463,7 @@ def create_app() -> Flask:
             )
             SELECT COUNT(*) AS all_discovered,
                    COALESCE(SUM(presented), 0) AS presented,
+                   COALESCE(SUM(discovery_result_category = 'actionable' AND presented AND applicant_state = '' AND status NOT IN ('Applied', 'shortlisted') AND NOT pending_duplicate), 0) AS presented_actionable,
                    COALESCE(SUM(applicant_state = 'saved'), 0) AS saved,
                    COALESCE(SUM(applicant_state = 'applied'), 0) AS applied,
                    COALESCE(SUM(applicant_state IN ('skipped', 'ignored')), 0) AS skipped,
@@ -3476,10 +3477,34 @@ def create_app() -> Flask:
             [applicant_id, applicant_id, applicant_id, applicant_id, applicant_id, applicant_id, applicant_id, *lifecycle_args],
             one=True,
         )
-        counts = {"all_discovered": 0, "all_relevant": 0, "new_actionable": 0, "ready_to_apply": 0, "review_required": 0, "excluded": 0, "presented": 0, "saved": 0, "applied": 0, "skipped": 0, "pending_duplicate": 0}
+        counts = {"all_discovered": 0, "all_relevant": 0, "new_actionable": 0, "ready_to_apply": 0, "review_required": 0, "excluded": 0, "presented": 0, "presented_actionable": 0, "saved": 0, "applied": 0, "skipped": 0, "pending_duplicate": 0}
         if rows:
             for key in counts:
                 counts[key] = int(rows[key] or 0)
+        # These derived values make the two intentionally different queues
+        # auditable: New is unpresented, while Ready also includes eligible
+        # vacancies that were already shown in a prior discovery response.
+        counts["unique_actionable"] = int(query_db(
+            f"SELECT COUNT(*) AS total FROM jobs j WHERE {base} AND ({lifecycle_sql} OR EXISTS (SELECT 1 FROM discovery_applicant_states hs WHERE hs.job_id = j.id AND hs.applicant_profile_id = ? AND hs.state IN ('saved', 'applied', 'skipped', 'ignored'))) AND j.discovery_result_category = 'actionable'",
+            [applicant_id, applicant_id, applicant_id, applicant_id, *lifecycle_args],
+            one=True,
+        )["total"] or 0)
+        fast_apply_row = query_db(
+            f"""SELECT COUNT(*) AS total FROM jobs j
+                WHERE {base} AND ({lifecycle_sql} OR EXISTS (
+                    SELECT 1 FROM discovery_applicant_states hs
+                    WHERE hs.job_id = j.id AND hs.applicant_profile_id = ?
+                      AND hs.state IN ('saved', 'applied', 'skipped', 'ignored')
+                ))
+                AND j.discovery_result_category = 'actionable'
+                AND j.status NOT IN ('Applied', 'shortlisted')
+                AND NOT EXISTS (SELECT 1 FROM discovery_applicant_states s WHERE s.job_id = j.id AND s.applicant_profile_id = ? AND s.state IN ('saved', 'applied', 'skipped', 'ignored'))
+                AND NOT EXISTS (SELECT 1 FROM discovery_applicant_duplicate_matches d WHERE d.existing_job_id = j.id AND d.applicant_profile_id = ? AND d.status = 'pending')""",
+            [applicant_id, applicant_id, applicant_id, applicant_id, applicant_id, applicant_id, *lifecycle_args],
+            one=True,
+        )
+        counts["ready_not_new"] = max(0, counts["ready_to_apply"] - counts["new_actionable"])
+        counts["fast_apply_eligible"] = int(fast_apply_row["total"] or 0)
         return jsonify(counts)
 
     @app.get("/api/discovery/inbox/search-runs")
@@ -9526,7 +9551,7 @@ def dedupe_match(first: dict[str, Any], second: dict[str, Any]) -> bool:
     if first_req and second_req and first_req == second_req:
         same_context = (
             employer_identity_compatible(first.get("company"), second.get("company"))
-            and normalize_dedupe_text(first.get("title")) == normalize_dedupe_text(second.get("title"))
+            and normalize_dedupe_title(first.get("title")) == normalize_dedupe_title(second.get("title"))
             and geographic_location_compatible(first.get("location"), second.get("location"))
         )
         if same_context:
@@ -9582,7 +9607,7 @@ def vacancy_identity_pair(first: dict[str, Any], second: dict[str, Any]) -> dict
         return {"identity": "strong", "confidence": 1.0, "evidence": ["shared_canonical_url"]}
     same_context = (
         employer_identity_compatible(first.get("company"), second.get("company"))
-        and normalize_dedupe_text(first.get("title")) == normalize_dedupe_text(second.get("title"))
+        and normalize_dedupe_title(first.get("title")) == normalize_dedupe_title(second.get("title"))
         and geographic_location_compatible(first.get("location"), second.get("location"))
     )
     if not same_context:
@@ -9590,6 +9615,12 @@ def vacancy_identity_pair(first: dict[str, Any], second: dict[str, Any]) -> dict
     left = normalize_dedupe_text(first.get("job_description"))
     right = normalize_dedupe_text(second.get("job_description"))
     score = difflib.SequenceMatcher(None, left, right).ratio() if left and right else 0
+    first_salary = determine_salary(first)
+    second_salary = determine_salary(second)
+    first_min = float(first_salary.get("salary_min") or 0)
+    second_min = float(second_salary.get("salary_min") or 0)
+    if first_min and second_min and abs(first_min - second_min) > max(first_min, second_min) * 0.35:
+        return {"identity": "separate", "confidence": round(score, 3), "evidence": ["conflicting_salary"]}
     if len(left) >= 120 and len(right) >= 120 and score >= 0.90:
         return {"identity": "strong", "confidence": round(score, 3), "evidence": ["same_employer_title_location", "description_similarity"]}
     if score >= 0.65 or (same_context and (left or right)):
@@ -9786,9 +9817,14 @@ def normalize_dedupe_text(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", " ", text(value).lower()).strip()
 
 
+def normalize_dedupe_title(value: Any) -> str:
+    """Normalize provider title punctuation and harmless token ordering."""
+    return " ".join(sorted(normalize_dedupe_text(value).split()))
+
+
 def normalize_dedupe_company(value: Any) -> str:
     normalized = normalize_dedupe_text(value)
-    normalized = re.sub(r"\b(?:incorporated|inc|corporation|corp|limited|ltd|llc|co|company)\b", " ", normalized)
+    normalized = re.sub(r"\b(?:incorporated|inc|corporation|corp|limited|ltd|llc|co|company|plc)\b", " ", normalized)
     normalized = re.sub(r"\s+", " ", normalized).strip()
     # Common employer trading-name variants are identity aliases, not a new
     # requisition signal.  The vacancy evidence rules still require title,
@@ -9807,6 +9843,13 @@ def normalize_dedupe_company(value: Any) -> str:
         "priceline com": "priceline",
         "pricelinecom": "priceline",
         "yuja inc": "yuja",
+        "prolucid technologies": "prolucid",
+        "microart systems": "microart",
+        "citibank": "citi",
+        "citi bank": "citi",
+        "scotiabank canada": "scotiabank",
+        "aon canada": "aon",
+        "symcor services": "symcor",
     }
     return aliases.get(normalized, normalized)
 
@@ -11093,6 +11136,18 @@ def geocode_location_value(
         }
 
     candidates = build_location_lookup_candidates(raw, profile)
+    if extract_canadian_postal_code(raw) and text(provider.name).lower() in {"nominatim", "geocoder.ca", "geocoder.ca+nominatim"}:
+        postal = extract_canadian_postal_code(raw)
+        province = infer_province_from_text(raw) or "Ontario"
+        candidates.append(
+            {
+                "query": f"{postal[:3]}, {province}, Canada",
+                "normalized_query": f"{postal[:3]} FSA, {province}, Canada",
+                "precision": "FSA approximate",
+                "confidence": 55,
+                "used_postal_fallback": True,
+            }
+        )
     if not candidates:
         return {
             "ok": False,
@@ -11141,8 +11196,9 @@ def geocode_location_value(
                 failure_reasons.append(text(cached_result.get("status")) or "provider_error")
             if cached_result.get("status") == "rate_limited":
                 break
-            if not cached.get("success"):
-                continue
+            # A previous rejected_result/no_match is not authoritative. Retry
+            # the provider so a transient response or corrected resolver can
+            # recover without waiting for the negative-cache TTL.
         try:
             lookup = provider.geocode(candidate["query"], country="Canada")
             latitude = lookup.get("latitude")
@@ -11168,6 +11224,15 @@ def geocode_location_value(
                 "raw": lookup.get("raw") if isinstance(lookup.get("raw"), dict) else {},
                 "cached": False,
             }
+            returned_postal = extract_canadian_postal_code(" ".join([
+                text(result.get("postal_code")), text((lookup.get("raw") or {}).get("address", {}).get("postcode"))
+                if isinstance(lookup.get("raw"), dict) and isinstance((lookup.get("raw") or {}).get("address"), dict) else "",
+            ]))
+            if candidate["precision"] == "postal code" and not returned_postal:
+                result["precision"] = "FSA approximate"
+                result["confidence"] = min(int(result["confidence"]), 55)
+                result["used_fallback"] = True
+                result["status"] = "approximate"
             if not geocoding_result_matches_query(raw, candidate["normalized_query"], result):
                 raise ValueError("Geocoding result did not match the requested Canadian location.")
             if use_cache:
@@ -12548,6 +12613,11 @@ def location_distance_snapshot(
         return {"distance_km": 9999, "confidence": 0, "distance_label": "unknown", "distance_note": "Distance unavailable", "origin_label": text(origin.get("normalized"))}
     job_precision = text(job_record.get("precision"))
     origin_precision = text(origin.get("precision"))
+    origin_fsa = location_fsa_evidence(origin)
+    destination_fsa = location_fsa_evidence(job_record)
+    if "fsa" in origin_precision.lower() or "fsa" in job_precision.lower():
+        if not origin_fsa or not destination_fsa or origin_fsa != destination_fsa:
+            return {"distance_km": 9999, "confidence": 20, "distance_label": "unknown", "distance_precision": "locality approximate", "distance_note": "FSA evidence is missing or conflicts; radius eligibility is not verified.", "origin_label": text(origin.get("normalized"))}
     if job_precision in {"province", "unknown"}:
         return {"distance_km": 9999, "confidence": 20, "distance_label": "unknown", "distance_note": "Distance unavailable", "origin_label": text(origin.get("normalized"))}
     if origin_precision in {"province", "unknown"}:
@@ -12563,11 +12633,18 @@ def location_distance_snapshot(
         return {
             "distance_km": 9999,
             "city_estimate_km": distance_km,
-            "confidence": confidence or 70,
+            # A locality centroid is useful context, but it is not precise
+            # enough to enforce a user's hard commute radius.
+            "confidence": min(confidence or 55, 55),
             "distance_label": "unknown",
-            "distance_note": "Exact workplace unknown; city-centre distance is an estimate and is not used for radius eligibility.",
+            "distance_precision": "locality approximate",
+            "distance_note": "Locality approximate; city-centre distance is an estimate and is not used for radius eligibility.",
             "origin_label": origin_label,
         }
+    if "fsa" in origin_precision.lower() or "fsa" in job_precision.lower():
+        confidence = min(confidence or 55, 55)
+        origin_label = text(origin.get("normalized")) or text(origin.get("input"))
+        return {"distance_km": distance_km, "city_estimate_km": None, "confidence": confidence, "distance_label": "approximate", "distance_precision": "FSA approximate", "distance_note": f"FSA approximate distance from {origin_label or 'saved origin'}; not a verified workplace commute.", "origin_label": origin_label}
     if "street address" in {origin_precision, job_precision} or "postal code" in {origin_precision, job_precision}:
         confidence = max(confidence, 85)
     distance_label = "approximate"
@@ -12576,6 +12653,19 @@ def location_distance_snapshot(
     if origin_precision == "city" and origin_label:
         distance_note = f"Approx. distance from {origin_label} city centre"
     return {"distance_km": distance_km, "city_estimate_km": None, "confidence": confidence or 70, "distance_label": distance_label, "distance_note": distance_note, "origin_label": origin_label}
+
+
+def location_fsa_evidence(record: dict[str, Any]) -> str:
+    """Extract only explicit Canadian FSA evidence from a geocode record."""
+    values = [record.get(key) for key in ("postal_code", "postcode", "postalcode", "normalized", "normalized_query", "display_name", "fsa")]
+    for value in values:
+        postal = extract_canadian_postal_code(text(value))
+        if postal:
+            return postal[:3]
+        match = re.search(r"\b([ABCEGHJ-NPRSTV-Z]\d[ABCEGHJ-NPRSTV-Z])\b", text(value).upper())
+        if match:
+            return match.group(1)
+    return ""
 
 
 def haversine_distance_km(origin: tuple[float, float], destination: tuple[float, float]) -> int:
@@ -13005,7 +13095,7 @@ def discovery_result_category(job: dict[str, Any], remote_preference: str = "") 
         # ECE employment classification must not bypass the shared geographic
         # gate.  Supply/provisional roles remain queue-eligible only when the
         # posting itself is geographically eligible or explicitly provisional.
-        if text(job.get("distance_radius_status")).lower() == "outside_radius" and clamp_int(job.get("distance_confidence"), 0, 100) > 0:
+        if text(job.get("distance_radius_status")).lower() == "outside_radius" and clamp_int(job.get("distance_confidence"), 0, 100) >= 70:
             return "excluded", "Confirmed workplace distance is outside the requested radius."
         if job.get("location_search_eligible") is False or text(job.get("location_search_eligible")).lower() == "false":
             return "excluded", "Confirmed job location is outside the requested search area."
@@ -13030,7 +13120,7 @@ def discovery_result_category(job: dict[str, Any], remote_preference: str = "") 
         if text(job.get("distance_radius_status")).lower() == "outside_radius":
             # A stale or relabelled radius status is not evidence of a hard
             # exclusion when the workplace distance was never verified.
-            if clamp_int(job.get("distance_confidence"), 0, 100) <= 0:
+            if clamp_int(job.get("distance_confidence"), 0, 100) < 70:
                 return "review_required", "The radius label is unverified because workplace distance evidence is missing."
             return "excluded", "Confirmed workplace distance is outside the requested radius."
         if text(job.get("distance_radius_status")).lower() == "unknown" and text(job.get("geographic_eligibility")).lower() != "provisional":
