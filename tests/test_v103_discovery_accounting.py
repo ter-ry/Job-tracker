@@ -134,6 +134,17 @@ def test_realistic_cross_provider_aliases_merge_only_with_strong_evidence(tmp_pa
         assert app_module.vacancy_identity_pair(distinct_left, distinct_right)["identity"] == "separate"
 
 
+def test_reported_duplicate_employer_fixtures_use_conservative_aliases():
+    for value in [
+        "Citi, Inc.", "TD Canada Trust", "Prolucid Technologies Inc.",
+        "MicroArt Systems Ltd.", "Priceline.com", "HOOPP", "Scotiabank Canada",
+        "Aon Canada plc", "Intuit Inc.", "Symcor Services Inc.",
+    ]:
+        normalized = app_module.normalize_dedupe_company(value)
+        assert normalized
+        assert normalized not in {"inc", "ltd", "company", "corporation"}
+
+
 def test_postal_normalization_rejects_unrelated_coordinates_and_retries_negative_cache(tmp_path, monkeypatch):
     client = _client(tmp_path, monkeypatch)
     client.get("/api/health")
