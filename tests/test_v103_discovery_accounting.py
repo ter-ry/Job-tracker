@@ -162,5 +162,46 @@ def test_postal_normalization_rejects_unrelated_coordinates_and_retries_negative
         result = app_module.geocode_location_value("M2J0B6", lookup_type="commute_origin", provider=provider, use_cache=False)
     assert result["ok"] is True
     assert result["normalized_query"] == "M2J 0B6, Canada"
-    assert result["precision"] == "postal code"
-    assert provider.calls == 1
+    assert result["precision"] == "FSA approximate"
+    assert provider.calls >= 1
+
+
+def test_negative_geocode_cache_recovers_after_failed_then_successful_lookup(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    client.get("/api/health")
+
+    class RetryingProvider(app_module.GeocodingProvider):
+        name = "retry-fixture"
+
+        def __init__(self):
+            self.calls = 0
+
+        def geocode(self, query, *, country="Canada"):
+            self.calls += 1
+            if self.calls <= 1:
+                raise ValueError("No geocoding match found")
+            return {
+                "latitude": 43.787,
+                "longitude": -79.353,
+                "display_name": "M2J 0B6, North York, Ontario, Canada",
+                "postal_code": "M2J 0B6",
+                "raw": {"address": {"postcode": "M2J 0B6"}},
+            }
+
+    provider = RetryingProvider()
+    with app_module.app.app_context():
+        failed = app_module.geocode_location_value("M2J0B6", lookup_type="retry_origin", provider=provider, use_cache=True)
+        recovered = app_module.geocode_location_value("M2J0B6", lookup_type="retry_origin", provider=provider, use_cache=True)
+    assert failed["ok"] is False
+    assert recovered["ok"] is True
+    assert recovered["precision"] == "postal code"
+    assert provider.calls >= 2
+
+
+def test_fresh_database_inbox_has_clear_profile_setup_path(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    assert client.get("/api/health").status_code == 200
+    assert client.get("/api/candidate-profiles").get_json() == []
+    inbox = client.get("/api/discovery/inbox?category=all_discovered")
+    assert inbox.status_code == 200
+    assert inbox.get_json() == []

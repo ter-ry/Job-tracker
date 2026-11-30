@@ -11136,6 +11136,18 @@ def geocode_location_value(
         }
 
     candidates = build_location_lookup_candidates(raw, profile)
+    if extract_canadian_postal_code(raw) and text(provider.name).lower() in {"nominatim", "geocoder.ca", "geocoder.ca+nominatim"}:
+        postal = extract_canadian_postal_code(raw)
+        province = infer_province_from_text(raw) or "Ontario"
+        candidates.append(
+            {
+                "query": f"{postal[:3]}, {province}, Canada",
+                "normalized_query": f"{postal[:3]} FSA, {province}, Canada",
+                "precision": "FSA approximate",
+                "confidence": 55,
+                "used_postal_fallback": True,
+            }
+        )
     if not candidates:
         return {
             "ok": False,
@@ -11212,6 +11224,15 @@ def geocode_location_value(
                 "raw": lookup.get("raw") if isinstance(lookup.get("raw"), dict) else {},
                 "cached": False,
             }
+            returned_postal = extract_canadian_postal_code(" ".join([
+                text(result.get("postal_code")), text((lookup.get("raw") or {}).get("address", {}).get("postcode"))
+                if isinstance(lookup.get("raw"), dict) and isinstance((lookup.get("raw") or {}).get("address"), dict) else "",
+            ]))
+            if candidate["precision"] == "postal code" and not returned_postal:
+                result["precision"] = "FSA approximate"
+                result["confidence"] = min(int(result["confidence"]), 55)
+                result["used_fallback"] = True
+                result["status"] = "approximate"
             if not geocoding_result_matches_query(raw, candidate["normalized_query"], result):
                 raise ValueError("Geocoding result did not match the requested Canadian location.")
             if use_cache:
