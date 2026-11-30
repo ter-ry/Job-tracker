@@ -205,3 +205,22 @@ def test_fresh_database_inbox_has_clear_profile_setup_path(tmp_path, monkeypatch
     inbox = client.get("/api/discovery/inbox?category=all_discovered")
     assert inbox.status_code == 200
     assert inbox.get_json() == []
+
+
+def test_fsa_distance_requires_matching_evidence_and_stays_approximate():
+    origin = {"latitude": 43.78, "longitude": -79.35, "precision": "FSA approximate", "confidence": 55, "normalized": "M2J FSA, Ontario, Canada", "postal_code": "M2J 0B6"}
+    same = {"latitude": 43.77, "longitude": -79.34, "precision": "FSA approximate", "confidence": 55, "normalized": "M2J FSA, Ontario, Canada", "postal_code": "M2J 0B5"}
+    different = {"latitude": 43.65, "longitude": -79.38, "precision": "FSA approximate", "confidence": 55, "normalized": "M5V FSA, Ontario, Canada", "postal_code": "M5V 2T6"}
+    approximate = app_module.location_distance_snapshot(origin, "North York, ON", "On-site", "remote_after_local", same)
+    rejected = app_module.location_distance_snapshot(origin, "Toronto, ON", "On-site", "remote_after_local", different)
+    locality = app_module.location_distance_snapshot(
+        {"latitude": 43.78, "longitude": -79.35, "precision": "city", "confidence": 70, "normalized": "North York, ON"},
+        "Toronto, ON", "On-site", "remote_after_local",
+        {"latitude": 43.65, "longitude": -79.38, "precision": "city", "confidence": 70},
+    )
+    assert approximate["distance_label"] == "approximate"
+    assert approximate["distance_precision"] == "FSA approximate"
+    assert approximate["confidence"] <= 55
+    assert rejected["distance_label"] == "unknown"
+    assert rejected["confidence"] < 70
+    assert locality["distance_precision"] == "locality approximate"

@@ -30,7 +30,7 @@ const state = {
   candidateProfilesError: "",
   loadToken: 0,
   discoveryInboxJobs: [],
-  discoveryInboxCategory: "ready_to_apply",
+  discoveryInboxCategory: "all_discovered",
   discoveryInboxSearchId: "",
   discoveryInboxPage: 0,
   discoveryInboxQuery: "",
@@ -1806,6 +1806,11 @@ function discoveryInboxRequestUrl({ profileId = "", category = "all_relevant", s
 async function loadDiscoveryInbox(force = false, append = false) {
   const target = document.getElementById("discovery-inbox");
   if (!target) return;
+  if (!state.selectedCandidateProfileId) {
+    target.innerHTML = `<div class="empty-state" role="status"><strong>Set up an applicant profile to use Job Inbox.</strong><p class="muted">Create or select a profile in Settings / Profiles, then return here to view discovered vacancies.</p><button class="button small" type="button" data-open-profile-setup>Open Settings / Profiles</button></div>`;
+    target.querySelector("[data-open-profile-setup]")?.addEventListener("click", () => document.querySelector('.tab[data-workspace="settings"]')?.click());
+    return;
+  }
   const loadToken = ++state.discoveryInboxLoadToken;
   if (!force && state.discoveryInboxJobs.length) {
     renderDiscoveryInbox(state.discoveryInboxJobs);

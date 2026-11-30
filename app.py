@@ -12613,6 +12613,11 @@ def location_distance_snapshot(
         return {"distance_km": 9999, "confidence": 0, "distance_label": "unknown", "distance_note": "Distance unavailable", "origin_label": text(origin.get("normalized"))}
     job_precision = text(job_record.get("precision"))
     origin_precision = text(origin.get("precision"))
+    origin_fsa = location_fsa_evidence(origin)
+    destination_fsa = location_fsa_evidence(job_record)
+    if "fsa" in origin_precision.lower() or "fsa" in job_precision.lower():
+        if not origin_fsa or not destination_fsa or origin_fsa != destination_fsa:
+            return {"distance_km": 9999, "confidence": 20, "distance_label": "unknown", "distance_precision": "locality approximate", "distance_note": "FSA evidence is missing or conflicts; radius eligibility is not verified.", "origin_label": text(origin.get("normalized"))}
     if job_precision in {"province", "unknown"}:
         return {"distance_km": 9999, "confidence": 20, "distance_label": "unknown", "distance_note": "Distance unavailable", "origin_label": text(origin.get("normalized"))}
     if origin_precision in {"province", "unknown"}:
@@ -12628,11 +12633,18 @@ def location_distance_snapshot(
         return {
             "distance_km": 9999,
             "city_estimate_km": distance_km,
-            "confidence": confidence or 70,
+            # A locality centroid is useful context, but it is not precise
+            # enough to enforce a user's hard commute radius.
+            "confidence": min(confidence or 55, 55),
             "distance_label": "unknown",
-            "distance_note": "Exact workplace unknown; city-centre distance is an estimate and is not used for radius eligibility.",
+            "distance_precision": "locality approximate",
+            "distance_note": "Locality approximate; city-centre distance is an estimate and is not used for radius eligibility.",
             "origin_label": origin_label,
         }
+    if "fsa" in origin_precision.lower() or "fsa" in job_precision.lower():
+        confidence = min(confidence or 55, 55)
+        origin_label = text(origin.get("normalized")) or text(origin.get("input"))
+        return {"distance_km": distance_km, "city_estimate_km": None, "confidence": confidence, "distance_label": "approximate", "distance_precision": "FSA approximate", "distance_note": f"FSA approximate distance from {origin_label or 'saved origin'}; not a verified workplace commute.", "origin_label": origin_label}
     if "street address" in {origin_precision, job_precision} or "postal code" in {origin_precision, job_precision}:
         confidence = max(confidence, 85)
     distance_label = "approximate"
@@ -12641,6 +12653,19 @@ def location_distance_snapshot(
     if origin_precision == "city" and origin_label:
         distance_note = f"Approx. distance from {origin_label} city centre"
     return {"distance_km": distance_km, "city_estimate_km": None, "confidence": confidence or 70, "distance_label": distance_label, "distance_note": distance_note, "origin_label": origin_label}
+
+
+def location_fsa_evidence(record: dict[str, Any]) -> str:
+    """Extract only explicit Canadian FSA evidence from a geocode record."""
+    values = [record.get(key) for key in ("postal_code", "postcode", "postalcode", "normalized", "normalized_query", "display_name", "fsa")]
+    for value in values:
+        postal = extract_canadian_postal_code(text(value))
+        if postal:
+            return postal[:3]
+        match = re.search(r"\b([ABCEGHJ-NPRSTV-Z]\d[ABCEGHJ-NPRSTV-Z])\b", text(value).upper())
+        if match:
+            return match.group(1)
+    return ""
 
 
 def haversine_distance_km(origin: tuple[float, float], destination: tuple[float, float]) -> int:
@@ -13070,7 +13095,7 @@ def discovery_result_category(job: dict[str, Any], remote_preference: str = "") 
         # ECE employment classification must not bypass the shared geographic
         # gate.  Supply/provisional roles remain queue-eligible only when the
         # posting itself is geographically eligible or explicitly provisional.
-        if text(job.get("distance_radius_status")).lower() == "outside_radius" and clamp_int(job.get("distance_confidence"), 0, 100) > 0:
+        if text(job.get("distance_radius_status")).lower() == "outside_radius" and clamp_int(job.get("distance_confidence"), 0, 100) >= 70:
             return "excluded", "Confirmed workplace distance is outside the requested radius."
         if job.get("location_search_eligible") is False or text(job.get("location_search_eligible")).lower() == "false":
             return "excluded", "Confirmed job location is outside the requested search area."
@@ -13095,7 +13120,7 @@ def discovery_result_category(job: dict[str, Any], remote_preference: str = "") 
         if text(job.get("distance_radius_status")).lower() == "outside_radius":
             # A stale or relabelled radius status is not evidence of a hard
             # exclusion when the workplace distance was never verified.
-            if clamp_int(job.get("distance_confidence"), 0, 100) <= 0:
+            if clamp_int(job.get("distance_confidence"), 0, 100) < 70:
                 return "review_required", "The radius label is unverified because workplace distance evidence is missing."
             return "excluded", "Confirmed workplace distance is outside the requested radius."
         if text(job.get("distance_radius_status")).lower() == "unknown" and text(job.get("geographic_eligibility")).lower() != "provisional":
