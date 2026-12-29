@@ -4,6 +4,7 @@ from __future__ import annotations
 from sources import ats_source
 import app as app_module
 import urllib.error
+from datetime import datetime, timezone
 
 
 BOARDS = (
@@ -84,6 +85,18 @@ def test_ats_feeds_return_relevant_canadian_jobs_with_stable_attribution():
     assert all(j["description"] for j in jobs)
     assert result["source_diagnostics"]["employer_direct"]["boards_succeeded"] == 3
     assert all("San Francisco" not in j["location"] for j in jobs)
+
+
+def test_employer_direct_normalizes_timestamps_and_honors_date_window():
+    today = datetime.now(timezone.utc).date().isoformat()
+    board = {"kind": "lever", "slug": "policyme", "company": "PolicyMe"}
+    feed = [
+        {"id": "recent", "text": "Junior Software Developer", "categories": {"location": "Toronto, Ontario, Canada"}, "descriptionPlain": "Build Python APIs.", "hostedUrl": "https://jobs.lever.co/policyme/recent", "createdAt": today},
+        {"id": "old", "text": "Junior Software Developer", "categories": {"location": "Toronto, Ontario, Canada"}, "descriptionPlain": "Build Python APIs.", "hostedUrl": "https://jobs.lever.co/policyme/old", "createdAt": "2000-01-01"},
+    ]
+    result = ats_source.fetch_employer_direct_jobs(boards=(board,), hours_old=72, fetch_json=lambda *_args, **_kwargs: feed)
+    assert {job["source_job_id"] for job in result["jobs"]} == {"lever:policyme:recent"}
+    assert result["source_diagnostics"]["employer_direct"]["date_filtered_count"] == 1
 
 
 def test_board_failures_do_not_delete_jobs_from_other_boards():
@@ -344,3 +357,49 @@ def test_mixed_sources_keep_distinct_ats_and_indeed_rows(monkeypatch):
     assert len(result["jobs"]) == 4
     assert {j["source"] for j in result["jobs"]} == {"indeed", "employer_direct"}
     assert result["source_counts"]["employer_direct"] == 3
+
+
+def test_employer_direct_runs_through_complete_swe_pipeline_and_frontend_queue(monkeypatch, tmp_path):
+    app_module.DATA_DIR = tmp_path
+    app_module.DB_PATH = tmp_path / "employer-direct-quality.sqlite"
+    app_module.app.config.update(TESTING=True)
+    raw_jobs = [
+        {"source": "employer_direct", "source_job_id": "cs", "title": "Customer Service Agent", "company": "Fixture Co", "location": "Toronto, ON", "description": "Use software and automation to help customers.", "job_url": "https://jobs.test/cs"},
+        {"source": "employer_direct", "source_job_id": "social", "title": "Social Media Lead", "company": "Fixture Co", "location": "Toronto, ON", "description": "Develop social campaigns and use technology tools.", "job_url": "https://jobs.test/social"},
+        {"source": "employer_direct", "source_job_id": "insurance", "title": "Insurance Broker", "company": "Fixture Co", "location": "Toronto, ON", "description": "Build client relationships and use systems.", "job_url": "https://jobs.test/insurance"},
+        {"source": "employer_direct", "source_job_id": "product", "title": "Product Manager", "company": "Fixture Co", "location": "Toronto, ON", "description": "Lead product development and automation initiatives.", "job_url": "https://jobs.test/product"},
+        {"source": "employer_direct", "source_job_id": "junior", "title": "Junior Software Developer", "company": "Fixture Tech", "location": "Toronto, ON", "description": "Build Python APIs and automated tests. 1-3 years of software development experience.", "job_url": "https://jobs.test/junior"},
+        {"source": "employer_direct", "source_job_id": "ai", "title": "AI Developer", "company": "Fixture Tech", "location": "Toronto, ON", "description": "Develop machine learning services in Python and deploy them to production.", "job_url": "https://jobs.test/ai"},
+        {"source": "employer_direct", "source_job_id": "qa", "title": "QA Automation Engineer", "company": "Fixture Tech", "location": "Toronto, ON", "description": "Create automated software tests with Python and CI/CD.", "job_url": "https://jobs.test/qa"},
+    ]
+    monkeypatch.setattr(app_module, "fetch_discovery_jobs_for_search", lambda *args, **kwargs: {
+        "jobs": raw_jobs, "errors": {}, "source_counts": {"employer_direct": len(raw_jobs)},
+        "source_diagnostics": {"employer_direct": {"state": "working", "result_count": len(raw_jobs)}},
+        "source_snapshots": {}, "attempted_query_batches": [], "completed_query_batches": [],
+        "pending_query_batches": [], "continuation_available": False,
+    })
+    monkeypatch.setattr(app_module, "geocode_discovery_job", lambda job, *_args, **_kwargs: ({
+        **job, "distance_km": 4, "distance_confidence": 90, "distance_radius_status": "within_radius",
+        "location_search_eligible": True, "geographic_eligibility": "verified",
+    }, {"ok": True}))
+    payload = {
+        "keywords": "software developer", "location": "Toronto, ON", "enabled_sources": ["employer_direct"],
+        "search_mode": "shortlist", "match_policy": "apply_broadly", "seniority": "entry_level,junior",
+        "maximum_required_years": 3, "new_matching_target": 3, "include_provisional_matches": True,
+        "date_window": "3d", "total_cap": 50,
+    }
+    with app_module.app.app_context():
+        app_module.init_db()
+        result = app_module.run_discovery_pipeline(payload)
+    assert {job["title"] for job in result["matching_jobs"]} == {"Junior Software Developer", "AI Developer", "QA Automation Engineer"}
+    assert {job["title"] for job in result["excluded_jobs"]} == {"Customer Service Agent", "Social Media Lead", "Insurance Broker", "Product Manager"}
+    assert {job["discovery_match_status"] for job in result["matching_jobs"]} == {"provisional"}
+    assert result["search_progress"]["confirmed_excluded"] == 4
+    assert result["search_progress"]["new_matching_jobs"] == 3
+    assert result["search_progress"]["target_eligible_count"] == 3
+    junior = next(job for job in result["matching_jobs"] if job["title"] == "Junior Software Developer")
+    ambiguous = junior["experience_requirements"]["ambiguous"]
+    assert ambiguous[0]["minimum"] == 1
+    assert ambiguous[0]["maximum"] == 3
+    # This is the same final list consumed by the frontend result event.
+    assert all(job["source"] == "Employer_Direct" for job in result["jobs"])

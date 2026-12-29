@@ -13,6 +13,7 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta, timezone
 from html import unescape
 from html.parser import HTMLParser
 from typing import Any
@@ -123,6 +124,27 @@ def _location(value: Any) -> str:
     return str(value or "").strip()
 
 
+def _posted_date(value: Any) -> str:
+    """Normalize ATS timestamps to an ISO date for shared recency gates."""
+    if value in (None, ""):
+        return ""
+    if isinstance(value, (int, float)) or (isinstance(value, str) and re.fullmatch(r"\d{10,13}", value.strip())):
+        try:
+            number = float(value)
+            if number > 10_000_000_000:
+                number /= 1000
+            return datetime.fromtimestamp(number, tz=timezone.utc).date().isoformat()
+        except (OverflowError, OSError, TypeError, ValueError):
+            return ""
+    raw = str(value).strip()
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        return parsed.date().isoformat()
+    except ValueError:
+        match = re.search(r"\b(20\d{2}-\d{2}-\d{2})\b", raw)
+        return match.group(1) if match else ""
+
+
 def _row(board: dict[str, str], entry: dict[str, Any]) -> dict[str, Any] | None:
     kind, slug = board["kind"], board["slug"]
     if kind == "lever":
@@ -187,7 +209,7 @@ def _row(board: dict[str, str], entry: dict[str, Any]) -> dict[str, Any] | None:
         "description": description.strip(),
         "job_url": link,
         "application_url": link,
-        "posted_date": str(posted or ""),
+        "posted_date": _posted_date(posted),
         "remote_type": str(work_arrangement or ""),
     }
 
@@ -247,6 +269,7 @@ def _local_relevance(job: dict[str, Any]) -> bool:
 def fetch_employer_direct_jobs(
     *, boards: tuple[dict[str, str], ...] | None = None,
     max_workers: int = 4, timeout: int = 7, max_jobs: int = 250,
+    hours_old: int | None = None,
     fetch_json: Any = None,
 ) -> dict[str, Any]:
     boards = DEFAULT_BOARDS if boards is None else boards
@@ -282,6 +305,8 @@ def fetch_employer_direct_jobs(
                 detail_succeeded = 0
                 detail_failures = 0
                 detail_budget_exhausted = False
+                date_filtered = 0
+                cutoff = datetime.now(timezone.utc) - timedelta(hours=max(0, int(hours_old))) if hours_old not in (None, "") else None
                 for entry in entries:
                     if not isinstance(entry, dict):
                         continue
@@ -291,6 +316,14 @@ def fetch_employer_direct_jobs(
                     if job is None or not _local_relevance(job):
                         excluded += 1
                         continue
+                    if cutoff is not None and job.get("posted_date"):
+                        try:
+                            posted = datetime.fromisoformat(str(job["posted_date"])).replace(tzinfo=timezone.utc)
+                        except ValueError:
+                            posted = None
+                        if posted is not None and posted < cutoff:
+                            date_filtered += 1
+                            continue
                     sections = (entry.get("jobAd") or {}).get("sections", {}) if isinstance(entry.get("jobAd"), dict) else {}
                     has_description = isinstance(sections, dict) and any(
                         plain(section.get("text") or section.get("content") or "")
@@ -318,7 +351,7 @@ def fetch_employer_direct_jobs(
                     seen.add(job["source_job_id"])
                     all_rows.append(job)
                     accepted += 1
-                board_outcomes.append({"board": f"{board['kind']}:{board['slug']}", "state": "working" if accepted else "no_results", "scan_state": "complete" if pagination.get("complete", True) else "partial", "raw": len(entries), "jobs": accepted, "excluded": excluded, "duplicates": duplicates, "pages": pagination.get("pages", 1), "total_found": pagination.get("total_found"), "detail_attempted": detail_attempted, "detail_succeeded": detail_succeeded, "detail_failures": detail_failures, "detail_budget_exhausted": detail_budget_exhausted})
+                board_outcomes.append({"board": f"{board['kind']}:{board['slug']}", "state": "working" if accepted else "no_results", "scan_state": "complete" if pagination.get("complete", True) else "partial", "raw": len(entries), "jobs": accepted, "excluded": excluded, "date_filtered": date_filtered, "duplicates": duplicates, "pages": pagination.get("pages", 1), "total_found": pagination.get("total_found"), "detail_attempted": detail_attempted, "detail_succeeded": detail_succeeded, "detail_failures": detail_failures, "detail_budget_exhausted": detail_budget_exhausted})
             except Exception as exc:
                 board_outcomes.append({"board": f"{board['kind']}:{board['slug']}", "state": "failed", "failure_class": _failure_class(exc), "error": f"{type(exc).__name__}: {exc}"[:180]})
     all_rows.sort(key=lambda item: (item["company"].lower(), item["title"].lower(), item["source_job_id"]))
@@ -332,6 +365,7 @@ def fetch_employer_direct_jobs(
         "fetched_count": sum(int(item.get("raw") or 0) for item in board_outcomes),
         "usable_count": len(all_rows),
         "excluded_count": sum(int(item.get("excluded") or 0) for item in board_outcomes),
+        "date_filtered_count": sum(int(item.get("date_filtered") or 0) for item in board_outcomes),
         "duplicate_count": sum(int(item.get("duplicates") or 0) for item in board_outcomes),
         "description_available_count": sum(bool(row["description"]) for row in all_rows),
         "detail_attempted_count": sum(int(item.get("detail_attempted") or 0) for item in board_outcomes),

@@ -12411,7 +12411,10 @@ def fetch_discovery_jobs_for_search(
     # One bounded ATS scan is a single resumable work item; do not make eight
     # identical API requests for eight JobSpy keyword variants.
     if "employer_direct" in providers and ats_work_item not in completed_work_items:
-        direct_result = fetch_employer_direct_jobs(max_jobs=min(250, int(search.get("total_cap") or 250)))
+        direct_result = fetch_employer_direct_jobs(
+            max_jobs=min(250, int(search.get("total_cap") or 250)),
+            hours_old=search.get("hours_old"),
+        )
         attempted_work_items.add(ats_work_item)
         combined["errors"].update(direct_result.get("errors", {}))
         combined["source_counts"].update(direct_result.get("source_counts", {}))
@@ -13321,7 +13324,7 @@ def clearly_non_software_role(job: dict[str, Any]) -> bool:
     educational_title = bool(re.search(r"\b(?:academic assistant|teaching assistant|instructor|teacher|faculty|professor|tutor)\b", title))
     if educational_title:
         return True
-    unrelated_title = re.search(r"\b(academic assistant|teaching assistant|instructor|teacher|faculty|professor|tutor|research assistant|recruiter|recruitment|human resources|(?:office|school|clinic|medical|property|administrative) administrator|administrative assistant|marketing specialist|technical writer|ux designer|coordinator|cnc|machinist|metal fabrication|bridge engineer|civil engineer|structural engineer|registered nurse|nurse contractor|provider operations|packaging developer|community program(?:ming)?|fundraising|employment development|fp&a|finance|treasury|account executive|client success|customer success|customer support|business development|graphic design|margin supervision|growth associate|development officer|producer|talent development|employment consultant|training specialist|accounting|accounts receivable|ar specialist|insurance sales|executive assistant|hr specialist|benefits|credit risk|wealth advisor|art director)\b", title)
+    unrelated_title = re.search(r"\b(academic assistant|teaching assistant|instructor|teacher|faculty|professor|tutor|research assistant|recruiter|recruitment|human resources|(?:office|school|clinic|medical|property|administrative) administrator|administrative assistant|marketing specialist|technical writer|ux designer|coordinator|cnc|machinist|metal fabrication|bridge engineer|civil engineer|structural engineer|registered nurse|nurse contractor|provider operations|packaging developer|community program(?:ming)?|fundraising|employment development|fp&a|finance|treasury|account executive|client success|customer success|customer service|customer support|business development|social media|graphic design|margin supervision|growth associate|development officer|producer|talent development|employment consultant|training specialist|accounting|accounts receivable|ar specialist|insurance(?:\s+(?:sales|advisor|broker))?|executive assistant|hr specialist|benefits|credit risk|wealth advisor|art director|product manager|program manager)\b", title)
     # A title may contain an adjacent occupation label while the actual
     # responsibilities are unmistakably software work (for example FSRA's
     # Full Stack Developer). Responsibilities outrank the adjacent title.
@@ -13333,7 +13336,7 @@ def clearly_non_software_role(job: dict[str, Any]) -> bool:
         # software/full-stack title with concrete engineering evidence above
         # can override the adjacent occupation label.
         return True
-    if re.search(r"\b(?:finance|treasury|hr|human resources|customer success|client success|account executive|benefits|credit risk|wealth advisor|art director)\b", title) and not technical_responsibility:
+    if re.search(r"\b(?:finance|treasury|hr|human resources|customer success|client success|customer service|account executive|benefits|credit risk|wealth advisor|art director|social media|product manager|program manager)\b", title) and not technical_responsibility:
         return True
     if re.search(r"\bmanager\b", title) and not technical_manager_without_people_scope(job):
         return True

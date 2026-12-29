@@ -29,7 +29,7 @@ def test_goal_b_documented_unrelated_swe_false_positives_are_excluded():
 
 
 def test_owner_false_positive_titles_use_responsibilities_and_keep_fsra_full_stack():
-    for title in ("Maple AR Specialist", "Achievers Customer Support Associate", "Clearco Finance Analyst", "Wealthsimple HR Benefits Specialist", "Clearco Account Executive", "PolicyMe Insurance Sales Associate", "Wealthsimple Art Director"):
+    for title in ("Maple AR Specialist", "Achievers Customer Support Associate", "Clearco Customer Service Agent", "Clearco Finance Analyst", "Wealthsimple HR Benefits Specialist", "Clearco Account Executive", "PolicyMe Insurance Sales Associate", "PolicyMe Insurance Advisor", "PolicyMe Insurance Broker", "Wealthsimple Social Media Lead", "Clearco Product Manager", "Clearco Program Manager", "Wealthsimple Art Director"):
         assert app.discovery_result_category(_swe(title))[0] == "excluded"
     fsra = _swe("Technical Lead (Full Stack Developer)", "Build and maintain full-stack web applications, APIs, automated tests, and deployment pipelines.")
     assert not app.clearly_non_software_role(fsra)
