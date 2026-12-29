@@ -139,12 +139,17 @@ def test_remote_job_does_not_require_commute_distance():
 
 
 def test_apply_broadly_keeps_weak_junior_and_incomplete_roles_accessible():
-    cases = [
-        _job(title="Junior Developer", job_description="Work with an engineering team; technology details are not provided."),
+    insufficient = _job(title="Junior Developer", job_description="Work with an engineering team; technology details are not provided.")
+    status, reason = app_module.discovery_target_assessment(insufficient, _search())
+    assert status == "review_required"
+    assert "technical" in reason.lower()
+    assert not app_module.discovery_target_eligible(insufficient, _search())
+    assert app_module.discovery_result_category(insufficient)[0] == "review_required"
+
+    for job in (
         _job(title="Junior Software Developer", job_description=""),
         _job(title="Technical Solutions Specialist", job_description="Support customer systems and integrations."),
-    ]
-    for job in cases:
+    ):
         status, _reason = app_module.discovery_target_assessment(job, _search())
         assert status == "provisional"
         assert app_module.discovery_target_eligible(job, _search())

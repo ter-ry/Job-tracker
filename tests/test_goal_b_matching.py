@@ -29,7 +29,7 @@ def test_goal_b_documented_unrelated_swe_false_positives_are_excluded():
 
 
 def test_owner_false_positive_titles_use_responsibilities_and_keep_fsra_full_stack():
-    for title in ("Maple AR Specialist", "Achievers Customer Support Associate", "Clearco Finance Analyst", "Wealthsimple HR Benefits Specialist", "Clearco Account Executive", "PolicyMe Insurance Sales Associate", "Wealthsimple Art Director"):
+    for title in ("Maple AR Specialist", "Achievers Customer Support Associate", "Clearco Customer Service Agent", "Clearco Finance Analyst", "Wealthsimple HR Benefits Specialist", "Clearco Account Executive", "PolicyMe Insurance Sales Associate", "PolicyMe Insurance Advisor", "PolicyMe Insurance Broker", "Wealthsimple Social Media Lead", "Clearco Product Manager", "Clearco Program Manager", "Wealthsimple Art Director"):
         assert app.discovery_result_category(_swe(title))[0] == "excluded"
     fsra = _swe("Technical Lead (Full Stack Developer)", "Build and maintain full-stack web applications, APIs, automated tests, and deployment pipelines.")
     assert not app.clearly_non_software_role(fsra)
@@ -40,8 +40,30 @@ def test_owner_false_positive_titles_use_responsibilities_and_keep_fsra_full_sta
         assert app.discovery_result_category(generic_technology)[0] == "excluded"
 
 
+def test_owner_search_all_ten_false_positive_titles_are_not_target_eligible():
+    cases = [
+        ("Maple AR Specialist", "Reconcile accounts and use finance systems."),
+        ("Achievers Customer Support Associate", "Support customers and document cases in CRM software."),
+        ("Clearco Finance Analyst", "Build reports, develop forecasts and use automation tools."),
+        ("Wealthsimple HR Benefits Specialist", "Administer employee benefits and HR systems."),
+        ("Clearco Account Executive", "Develop client relationships and use sales technology."),
+        ("PolicyMe Insurance Sales Associate", "Advise customers on insurance products and use quoting systems."),
+        ("Wealthsimple Art Director", "Lead creative campaigns and design brand assets."),
+        ("Lead, People Systems", "Own HR operations, employee processes and people-program reporting."),
+        ("Weekend Agent, Client Experience", "Handle customer questions and resolve service requests."),
+        ("Staff, Fraud Risk Strategy", "Develop fraud policies, risk reporting and operational controls."),
+    ]
+    for title, description in cases:
+        job = _swe(title, description)
+        assert app.clearly_non_software_role(job), title
+        assert app.discovery_target_assessment(job, {
+            "search_mode": "shortlist", "match_policy": "apply_broadly",
+            "seniority": "entry_level,junior", "maximum_required_years": 3,
+        })[0] == "ineligible", title
+
+
 def test_goal_b_adjacent_technical_roles_and_senior_stretch_remain_available():
-    for title in ("Cloud Administrator", "Salesforce Administrator", "Systems Administrator", "Database Administrator", "Technical Consultant", "Technical Specialist", "Software Product Developer", "Research Scientist"):
+    for title in ("Cloud Administrator", "Salesforce Administrator", "Systems Administrator", "Database Administrator", "Technical Consultant", "Technical Specialist", "Software Product Developer", "Research Scientist", "Insurance Software Engineer", "Insurance Technical Implementation Specialist", "QA Automation Engineer", "DevOps Cloud Engineer", "AI Developer", "Data Engineer"):
         job = _swe(title, "Maintain production systems, SQL databases, APIs and automation.")
         assert app.plausible_software_role(job)
         assert app.discovery_result_category(job)[0] != "excluded"

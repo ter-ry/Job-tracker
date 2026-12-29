@@ -12411,7 +12411,10 @@ def fetch_discovery_jobs_for_search(
     # One bounded ATS scan is a single resumable work item; do not make eight
     # identical API requests for eight JobSpy keyword variants.
     if "employer_direct" in providers and ats_work_item not in completed_work_items:
-        direct_result = fetch_employer_direct_jobs(max_jobs=min(250, int(search.get("total_cap") or 250)))
+        direct_result = fetch_employer_direct_jobs(
+            max_jobs=min(250, int(search.get("total_cap") or 250)),
+            hours_old=search.get("hours_old"),
+        )
         attempted_work_items.add(ats_work_item)
         combined["errors"].update(direct_result.get("errors", {}))
         combined["source_counts"].update(direct_result.get("source_counts", {}))
@@ -13135,10 +13138,13 @@ def discovery_result_category(job: dict[str, Any], remote_preference: str = "") 
         role_type = text(job.get("role_type")).lower()
         if broad and search_mode == "shortlist":
             # Apply Broadly is recall-first.  Missing technical evidence is
-            # uncertainty, not proof that a posting is unrelated; only the
-            # narrower grounded occupation gate may remove it here.
+            # qualification uncertainty, not proof that a technically titled
+            # posting is unrelated. A row with no technical occupational
+            # signal is kept for review but cannot enter the actionable queue.
             if clearly_non_software_role(job):
                 return "excluded", "Confirmed unrelated occupation is outside the Apply Broadly software scope."
+            if not has_technical_occupational_relevance(job):
+                return "review_required", "The posting does not provide sufficient evidence that the advertised occupation is technical."
             return "actionable", apply_broadly_reason(job)
         if role_type and role_type not in target_role_families:
             return ("adjacent_opportunity", "Explore mode retained an adjacent role for manual review.") if search_mode == "explore" else ("review_required", "The stored role family is outside the selected software-developer target family.")
@@ -13161,6 +13167,8 @@ def discovery_result_category(job: dict[str, Any], remote_preference: str = "") 
         if broad and search_mode == "shortlist":
             if clearly_non_software_role(job):
                 return "excluded", "Confirmed unrelated occupation is outside the Apply Broadly software scope."
+            if not has_technical_occupational_relevance(job):
+                return "review_required", "The posting does not provide sufficient evidence that the advertised occupation is technical."
             return "actionable", apply_broadly_reason(job)
         if role_type and role_type not in target_role_families:
             return ("adjacent_opportunity", "Explore mode retained an adjacent role for manual review.") if search_mode == "explore" else ("review_required", "The stored role family is outside the selected software-developer target family.")
@@ -13284,7 +13292,7 @@ def plausible_software_role(job: dict[str, Any]) -> bool:
     # non-software families. Require technical evidence in the title or
     # description, while leaving clearly unrelated occupations hard excluded.
     adjacent_title = bool(re.search(r"\b(?:technical|systems?|database|cloud|salesforce) administrator\b|\b(?:technical|engineering|software|development|platform|systems?|data|cloud)\s+(?:\w+\s+){0,2}(?:manager|administrator)\b|\b(?:infrastructure|cloud|devops|platform|site reliability|sre|solutions|technical consultant|technical implementation|technical specialist|integration|automation|test|ai|machine learning|aws|azure|gcp)\b", title))
-    technical_evidence = bool(re.search(r"\b(?:software|code|coding|programming|javascript|typescript|python|java|react|node(?:\.js)?|api|cloud|aws|azure|kubernetes|automation|ci/cd|devops|database|sql|machine learning|artificial intelligence|full[ -]?stack|backend|frontend)\b", " ".join(text(job.get(key)) for key in ("job_description", "required_skills", "responsibilities")), re.I))
+    technical_evidence = bool(re.search(r"\b(?:software|code|coding|programming|javascript|typescript|python|java|react|node(?:\.js)?|api|cloud|aws|azure|kubernetes|automation|ci/cd|devops|database|sql|machine learning|artificial intelligence|full[ -]?stack|backend|frontend|systems?|integrations?|technical implementation)\b", " ".join(text(job.get(key)) for key in ("job_description", "required_skills", "responsibilities")), re.I))
     generic_technical_role = bool(re.search(r"\b(?:developer|engineer|specialist|programmer|scientist|researcher|sdet)\b", title))
     return (adjacent_title or generic_technical_role) and technical_evidence
 
@@ -13321,7 +13329,7 @@ def clearly_non_software_role(job: dict[str, Any]) -> bool:
     educational_title = bool(re.search(r"\b(?:academic assistant|teaching assistant|instructor|teacher|faculty|professor|tutor)\b", title))
     if educational_title:
         return True
-    unrelated_title = re.search(r"\b(academic assistant|teaching assistant|instructor|teacher|faculty|professor|tutor|research assistant|recruiter|recruitment|human resources|(?:office|school|clinic|medical|property|administrative) administrator|administrative assistant|marketing specialist|technical writer|ux designer|coordinator|cnc|machinist|metal fabrication|bridge engineer|civil engineer|structural engineer|registered nurse|nurse contractor|provider operations|packaging developer|community program(?:ming)?|fundraising|employment development|fp&a|finance|treasury|account executive|client success|customer success|customer support|business development|graphic design|margin supervision|growth associate|development officer|producer|talent development|employment consultant|training specialist|accounting|accounts receivable|ar specialist|insurance sales|executive assistant|hr specialist|benefits|credit risk|wealth advisor|art director)\b", title)
+    unrelated_title = re.search(r"\b(academic assistant|teaching assistant|instructor|teacher|faculty|professor|tutor|research assistant|recruiter|recruitment|human resources|(?:office|school|clinic|medical|property|administrative) administrator|administrative assistant|marketing specialist|technical writer|ux designer|coordinator|cnc|machinist|metal fabrication|bridge engineer|civil engineer|structural engineer|registered nurse|nurse contractor|provider operations|packaging developer|community program(?:ming)?|fundraising|employment development|fp&a|finance|treasury|account executive|client experience|client success|customer success|customer service|customer support|weekend agent|fraud risk strategy|people systems|business development|social media|graphic design|margin supervision|growth associate|development officer|producer|talent development|employment consultant|training specialist|accounting|accounts receivable|ar specialist|insurance\s+(?:sales|advisor|broker)|executive assistant|hr specialist|benefits|credit risk|wealth advisor|art director|product manager|program manager)\b", title)
     # A title may contain an adjacent occupation label while the actual
     # responsibilities are unmistakably software work (for example FSRA's
     # Full Stack Developer). Responsibilities outrank the adjacent title.
@@ -13333,7 +13341,7 @@ def clearly_non_software_role(job: dict[str, Any]) -> bool:
         # software/full-stack title with concrete engineering evidence above
         # can override the adjacent occupation label.
         return True
-    if re.search(r"\b(?:finance|treasury|hr|human resources|customer success|client success|account executive|benefits|credit risk|wealth advisor|art director)\b", title) and not technical_responsibility:
+    if re.search(r"\b(?:finance|treasury|hr|human resources|customer success|client success|customer service|account executive|benefits|credit risk|wealth advisor|art director|social media|product manager|program manager)\b", title) and not technical_responsibility:
         return True
     if re.search(r"\bmanager\b", title) and not technical_manager_without_people_scope(job):
         return True
@@ -13344,6 +13352,23 @@ def clearly_non_software_role(job: dict[str, Any]) -> bool:
     if re.search(r"\b(?:packaging|sustainability|food\s+product|industrial\s+design|manufacturing|fashion\s+product|cosmetic\s+product)\b", title) and not re.search(r"\b(?:software|web|application|cloud|api|platform|computer|automation|systems|backend|frontend|full[ -]?stack)\b", title):
         return True
     return False
+
+
+def has_technical_occupational_relevance(job: dict[str, Any]) -> bool:
+    """Separate incomplete technical qualification evidence from no technical role evidence."""
+    title = normalize_space(text(job.get("title"))).lower()
+    content = " ".join(text(job.get(key)) for key in ("job_description", "responsibilities", "required_skills", "preferred_skills")).lower()
+    explicit_technical_title = bool(re.search(
+        r"\b(?:software|web|application|full[ -]?stack|front[ -]?end|back[ -]?end|devops|sre|api|data|qa automation|sdet|cloud|infrastructure|platform|automation|integration|technical implementation|technical specialist|solutions engineer|systems engineer|database engineer|ai engineer|ml engineer|machine learning engineer|engineer)\b",
+        title,
+        re.I,
+    ))
+    technical_content = bool(re.search(
+        r"\b(?:software|code|coding|program(?:ming)?|javascript|typescript|python|java|react|node(?:\.js)?|api|cloud|aws|azure|kubernetes|automation|ci/cd|devops|database|sql|machine learning|artificial intelligence|full[ -]?stack|backend|frontend|systems?|integrations?|technical implementation)\b",
+        content,
+        re.I,
+    ))
+    return explicit_technical_title or (technical_content and plausible_software_role(job))
 
 
 def apply_broadly_reason(job: dict[str, Any]) -> str:
@@ -13656,6 +13681,9 @@ def discovery_target_assessment(job: dict[str, Any], search: dict[str, Any]) -> 
 
     if broad_software and clearly_non_software_role(job):
         return "ineligible", "Confirmed unrelated or management-only occupation is outside the Apply Broadly software scope."
+
+    if broad_software and not has_technical_occupational_relevance(job):
+        return "review_required", "The posting does not provide sufficient evidence that the advertised occupation is technical; it remains available for review without consuming the target."
 
     if search.get("search_mode") == "shortlist":
         ambiguous = analysis.get("ambiguous_experience") or (job.get("experience_requirements") or {}).get("ambiguous") or []
