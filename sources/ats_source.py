@@ -124,25 +124,35 @@ def _location(value: Any) -> str:
     return str(value or "").strip()
 
 
-def _posted_date(value: Any) -> str:
-    """Normalize ATS timestamps to an ISO date for shared recency gates."""
+def _posted_timestamp(value: Any) -> datetime | None:
+    """Parse ATS epoch/ISO timestamps without discarding their time or offset."""
     if value in (None, ""):
-        return ""
+        return None
     if isinstance(value, (int, float)) or (isinstance(value, str) and re.fullmatch(r"\d{10,13}", value.strip())):
         try:
             number = float(value)
             if number > 10_000_000_000:
                 number /= 1000
-            return datetime.fromtimestamp(number, tz=timezone.utc).date().isoformat()
+            return datetime.fromtimestamp(number, tz=timezone.utc)
         except (OverflowError, OSError, TypeError, ValueError):
-            return ""
+            return None
     raw = str(value).strip()
+    if re.fullmatch(r"20\d{2}-\d{2}-\d{2}", raw):
+        return None
     try:
         parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-        return parsed.date().isoformat()
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
     except ValueError:
-        match = re.search(r"\b(20\d{2}-\d{2}-\d{2})\b", raw)
-        return match.group(1) if match else ""
+        return None
+
+
+def _posted_date(value: Any) -> str:
+    """Normalize ATS posting dates while retaining exact timestamps separately."""
+    parsed = _posted_timestamp(value)
+    if parsed is not None:
+        return parsed.astimezone(timezone.utc).date().isoformat()
+    match = re.search(r"\b(20\d{2}-\d{2}-\d{2})\b", str(value or ""))
+    return match.group(1) if match else ""
 
 
 def _row(board: dict[str, str], entry: dict[str, Any]) -> dict[str, Any] | None:
@@ -173,7 +183,9 @@ def _row(board: dict[str, str], entry: dict[str, Any]) -> dict[str, Any] | None:
         description = plain(entry.get("content") or "")
         id_value = entry.get("id")
         link = entry.get("absolute_url")
-        posted = entry.get("updated_at") or ""
+        # Use first publication when available; edits must not make an old
+        # vacancy appear newly posted inside the search window.
+        posted = entry.get("created_at") or entry.get("updated_at") or ""
         work_arrangement = ""
     elif kind == "smartrecruiters":
         title = entry.get("name") or entry.get("title")
@@ -198,6 +210,19 @@ def _row(board: dict[str, str], entry: dict[str, Any]) -> dict[str, Any] | None:
         return None
     if not title or not id_value or not isinstance(link, str) or not link.startswith("https://"):
         return None
+    parsed_posted = _posted_timestamp(posted)
+    if kind == "greenhouse" and entry.get("created_at"):
+        posting_date_source = "created_at"
+    elif kind == "greenhouse" and entry.get("updated_at"):
+        posting_date_source = "updated_at_fallback"
+    elif kind == "lever" and entry.get("createdAt"):
+        posting_date_source = "createdAt"
+    elif kind == "ashby" and entry.get("publishedAt"):
+        posting_date_source = "publishedAt"
+    elif kind == "smartrecruiters" and entry.get("releasedDate"):
+        posting_date_source = "releasedDate"
+    else:
+        posting_date_source = "unknown"
     return {
         "source": "employer_direct",
         "source_job_id": f"{kind}:{slug}:{id_value}",
@@ -210,6 +235,8 @@ def _row(board: dict[str, str], entry: dict[str, Any]) -> dict[str, Any] | None:
         "job_url": link,
         "application_url": link,
         "posted_date": _posted_date(posted),
+        "posted_at": parsed_posted.isoformat() if parsed_posted else "",
+        "posting_date_source": posting_date_source,
         "remote_type": str(work_arrangement or ""),
     }
 
@@ -316,10 +343,10 @@ def fetch_employer_direct_jobs(
                     if job is None or not _local_relevance(job):
                         excluded += 1
                         continue
-                    if cutoff is not None and job.get("posted_date"):
+                    if cutoff is not None and (job.get("posted_at") or job.get("posted_date")):
                         try:
-                            posted = datetime.fromisoformat(str(job["posted_date"])).replace(tzinfo=timezone.utc)
-                        except ValueError:
+                            posted = datetime.fromisoformat(str(job.get("posted_at"))) if job.get("posted_at") else datetime.fromisoformat(str(job["posted_date"])).replace(tzinfo=timezone.utc)
+                        except (TypeError, ValueError):
                             posted = None
                         if posted is not None and posted < cutoff:
                             date_filtered += 1

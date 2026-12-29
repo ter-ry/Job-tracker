@@ -4,7 +4,7 @@ from __future__ import annotations
 from sources import ats_source
 import app as app_module
 import urllib.error
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 
 BOARDS = (
@@ -88,15 +88,35 @@ def test_ats_feeds_return_relevant_canadian_jobs_with_stable_attribution():
 
 
 def test_employer_direct_normalizes_timestamps_and_honors_date_window():
-    today = datetime.now(timezone.utc).date().isoformat()
+    now = datetime.now(timezone.utc)
+    inside = now - timedelta(hours=71, minutes=59)
+    outside = now - timedelta(hours=72, minutes=1)
     board = {"kind": "lever", "slug": "policyme", "company": "PolicyMe"}
     feed = [
-        {"id": "recent", "text": "Junior Software Developer", "categories": {"location": "Toronto, Ontario, Canada"}, "descriptionPlain": "Build Python APIs.", "hostedUrl": "https://jobs.lever.co/policyme/recent", "createdAt": today},
-        {"id": "old", "text": "Junior Software Developer", "categories": {"location": "Toronto, Ontario, Canada"}, "descriptionPlain": "Build Python APIs.", "hostedUrl": "https://jobs.lever.co/policyme/old", "createdAt": "2000-01-01"},
+        {"id": "epoch-inside", "text": "Junior Software Developer", "categories": {"location": "Toronto, Ontario, Canada"}, "descriptionPlain": "Build Python APIs.", "hostedUrl": "https://jobs.lever.co/policyme/epoch-inside", "createdAt": int(inside.timestamp() * 1000)},
+        {"id": "iso-offset", "text": "Junior Software Developer", "categories": {"location": "Toronto, Ontario, Canada"}, "descriptionPlain": "Build Python APIs.", "hostedUrl": "https://jobs.lever.co/policyme/iso-offset", "createdAt": inside.astimezone(timezone(timedelta(hours=-5))).isoformat()},
+        {"id": "epoch-outside", "text": "Junior Software Developer", "categories": {"location": "Toronto, Ontario, Canada"}, "descriptionPlain": "Build Python APIs.", "hostedUrl": "https://jobs.lever.co/policyme/epoch-outside", "createdAt": int(outside.timestamp() * 1000)},
+        {"id": "missing", "text": "Junior Software Developer", "categories": {"location": "Toronto, Ontario, Canada"}, "descriptionPlain": "Build Python APIs.", "hostedUrl": "https://jobs.lever.co/policyme/missing"},
+        {"id": "date-only-old", "text": "Junior Software Developer", "categories": {"location": "Toronto, Ontario, Canada"}, "descriptionPlain": "Build Python APIs.", "hostedUrl": "https://jobs.lever.co/policyme/date-only-old", "createdAt": "2000-01-01"},
     ]
     result = ats_source.fetch_employer_direct_jobs(boards=(board,), hours_old=72, fetch_json=lambda *_args, **_kwargs: feed)
-    assert {job["source_job_id"] for job in result["jobs"]} == {"lever:policyme:recent"}
+    assert {job["source_job_id"] for job in result["jobs"]} == {"lever:policyme:epoch-inside", "lever:policyme:iso-offset", "lever:policyme:missing"}
+    assert result["source_diagnostics"]["employer_direct"]["date_filtered_count"] == 2
+
+
+def test_employer_direct_prefers_original_posting_date_over_modification_date():
+    board = {"kind": "greenhouse", "slug": "fixture", "company": "Fixture"}
+    entry = {
+        "id": 42, "title": "Junior Software Developer", "location": {"name": "Toronto, Ontario, Canada"},
+        "content": "Build Python APIs.", "absolute_url": "https://boards.greenhouse.io/fixture/jobs/42",
+        "created_at": "2000-01-01T00:00:00Z", "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    feed = {"jobs": [entry]}
+    result = ats_source.fetch_employer_direct_jobs(boards=(board,), hours_old=72, fetch_json=lambda *_args, **_kwargs: feed)
+    assert result["jobs"] == []
     assert result["source_diagnostics"]["employer_direct"]["date_filtered_count"] == 1
+    row = ats_source._row(board, entry)
+    assert row["posting_date_source"] == "created_at"
 
 
 def test_board_failures_do_not_delete_jobs_from_other_boards():
@@ -368,6 +388,7 @@ def test_employer_direct_runs_through_complete_swe_pipeline_and_frontend_queue(m
         {"source": "employer_direct", "source_job_id": "social", "title": "Social Media Lead", "company": "Fixture Co", "location": "Toronto, ON", "description": "Develop social campaigns and use technology tools.", "job_url": "https://jobs.test/social"},
         {"source": "employer_direct", "source_job_id": "insurance", "title": "Insurance Broker", "company": "Fixture Co", "location": "Toronto, ON", "description": "Build client relationships and use systems.", "job_url": "https://jobs.test/insurance"},
         {"source": "employer_direct", "source_job_id": "product", "title": "Product Manager", "company": "Fixture Co", "location": "Toronto, ON", "description": "Lead product development and automation initiatives.", "job_url": "https://jobs.test/product"},
+        {"source": "employer_direct", "source_job_id": "unknown", "title": "Technical Analyst", "company": "Fixture Co", "location": "Toronto, ON", "description": "Responsibilities are not available.", "job_url": "https://jobs.test/unknown"},
         {"source": "employer_direct", "source_job_id": "junior", "title": "Junior Software Developer", "company": "Fixture Tech", "location": "Toronto, ON", "description": "Build Python APIs and automated tests. 1-3 years of software development experience.", "job_url": "https://jobs.test/junior"},
         {"source": "employer_direct", "source_job_id": "ai", "title": "AI Developer", "company": "Fixture Tech", "location": "Toronto, ON", "description": "Develop machine learning services in Python and deploy them to production.", "job_url": "https://jobs.test/ai"},
         {"source": "employer_direct", "source_job_id": "qa", "title": "QA Automation Engineer", "company": "Fixture Tech", "location": "Toronto, ON", "description": "Create automated software tests with Python and CI/CD.", "job_url": "https://jobs.test/qa"},
@@ -394,7 +415,10 @@ def test_employer_direct_runs_through_complete_swe_pipeline_and_frontend_queue(m
     assert {job["title"] for job in result["matching_jobs"]} == {"Junior Software Developer", "AI Developer", "QA Automation Engineer"}
     assert {job["title"] for job in result["excluded_jobs"]} == {"Customer Service Agent", "Social Media Lead", "Insurance Broker", "Product Manager"}
     assert {job["discovery_match_status"] for job in result["matching_jobs"]} == {"provisional"}
+    assert result["search_progress"]["raw_jobs_inspected"] == 8
     assert result["search_progress"]["confirmed_excluded"] == 4
+    assert result["search_progress"]["review_required"] == 1
+    assert result["search_progress"]["review_reason_counts"] == {"software_adjacent_occupation": 1}
     assert result["search_progress"]["new_matching_jobs"] == 3
     assert result["search_progress"]["target_eligible_count"] == 3
     junior = next(job for job in result["matching_jobs"] if job["title"] == "Junior Software Developer")
